@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from antigravity_usage.cli import main as cli_main
-from antigravity_usage.config import QuotaConfig, apply_plan_preset
+from antigravity_usage.config import DashboardConfig
 from antigravity_usage.metrics import compute_dashboard_data
 from antigravity_usage.pricing import (
     calculate_cost,
@@ -158,7 +158,7 @@ class TestScannerAndMetrics(unittest.TestCase):
             self.assertEqual(scan.step_count, 4)  # Duplicate step 1 skipped
             self.assertEqual(scan.parse_errors, 0)
 
-            cfg = apply_plan_preset(QuotaConfig(), "pro")
+            cfg = DashboardConfig()
             data = compute_dashboard_data(scan, cfg, range_key="5h", now=now)
 
             # Totals: input=85k, cache=110k, output=5k -> total=200k
@@ -179,26 +179,22 @@ class TestScannerAndMetrics(unittest.TestCase):
             self.assertEqual(ctx["compactions"], 1)
             self.assertEqual(ctx["context_limit"], 1_000_000)
 
-            # 5H & Weekly token quotas (no monthly, no API-$ quota)
-            q = data["quota"]
-            self.assertNotIn("monthly", q)
-            self.assertNotIn("daily", q)
-            fh = q["five_hour"]
-            wk = q["weekly"]
-            self.assertTrue(fh["enabled"])
+            # Exact 5H & 7D rolling windows (no estimated server-side quota %)
+            self.assertNotIn("quota", data)
+            self.assertNotIn("plan_presets", data)
+            w = data["windows"]
+            fh = w["five_hour"]
+            wk = w["weekly"]
             self.assertEqual(fh["tokens_used"], 200_000)
-            self.assertEqual(fh["tokens_remaining"], 24_800_000)
-            self.assertGreater(fh["remaining_pct"], 98.0)
+            self.assertEqual(fh["input_tokens"], 85_000)
+            self.assertEqual(fh["cache_read_tokens"], 110_000)
+            self.assertEqual(fh["output_tokens"], 5_000)
+            self.assertEqual(fh["steps"], 4)
+            self.assertEqual(fh["sessions"], 1)
+            self.assertGreater(fh["burn_tok_per_min"], 0.0)
             self.assertEqual(wk["tokens_used"], 200_000)
-            self.assertEqual(wk["tokens_limit"], 120_000_000)
-            self.assertEqual(wk["tokens_remaining"], 119_800_000)
-
-            # Free tier is weekly-only (no 5-hour window)
-            free_cfg = apply_plan_preset(QuotaConfig(), "free")
-            free_data = compute_dashboard_data(scan, free_cfg, range_key="5h", now=now)
-            self.assertFalse(free_data["quota"]["five_hour"]["enabled"])
-            self.assertEqual(free_data["quota"]["limiting_window"], "weekly")
-            self.assertEqual(free_data["quota"]["weekly"]["tokens_limit"], 20_000_000)
+            self.assertEqual(wk["steps"], 4)
+            self.assertEqual(wk["sessions"], 1)
 
             # Token types & models
             self.assertEqual(len(data["token_types"]), 3)
@@ -221,7 +217,7 @@ class TestScannerAndMetrics(unittest.TestCase):
 
             # Test live HTTP server
             scanner = AntigravityScanner(root)
-            state = DashboardState(scanner, QuotaConfig(), load_custom_prices(None), config_path=root / "cfg.json")
+            state = DashboardState(scanner, DashboardConfig(), load_custom_prices(None), config_path=root / "cfg.json")
             srv = create_server("127.0.0.1", 0, state, default_range="7d")
             port = srv.server_address[1]
             t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -230,18 +226,19 @@ class TestScannerAndMetrics(unittest.TestCase):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/data?range=7d", timeout=3) as resp:
                     payload = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(payload["summary"]["total_tokens"], 200_000)
+                self.assertEqual(payload["windows"]["five_hour"]["tokens_used"], 200_000)
 
                 req = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/config",
-                    data=json.dumps({"plan": "ultra", "apply_preset": True}).encode("utf-8"),
+                    data=json.dumps({"context_warn_pct": 65, "context_critical_pct": 80, "refresh_seconds": 10}).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=3) as resp:
                     updated = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(updated["plan"], "ultra")
-                self.assertEqual(updated["five_hour_token_limit"], 125_000_000)
-                self.assertEqual(updated["weekly_token_limit"], 600_000_000)
+                self.assertEqual(updated["context_warn_pct"], 65.0)
+                self.assertEqual(updated["context_critical_pct"], 80.0)
+                self.assertEqual(updated["refresh_seconds"], 10)
             finally:
                 srv.shutdown()
                 srv.server_close()

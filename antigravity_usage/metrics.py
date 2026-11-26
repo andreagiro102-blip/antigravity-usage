@@ -1,12 +1,11 @@
-"""Metrics aggregation for context windows, remaining quota, API costs, and token breakdowns."""
+"""Metrics aggregation for context windows, rolling usage windows, API costs, and token breakdowns."""
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 
-from .config import PLAN_PRESETS, QuotaConfig
+from .config import DashboardConfig
 from .pricing import (
     MODEL_SPECS,
     ModelSpec,
@@ -39,7 +38,7 @@ def _iso(dt: datetime | None) -> str | None:
 
 def compute_dashboard_data(
     scan: ScanResult,
-    config: QuotaConfig,
+    config: DashboardConfig,
     range_key: str = "7d",
     specs: dict[str, ModelSpec] | None = None,
     hide_projects: bool = False,
@@ -60,31 +59,41 @@ def compute_dashboard_data(
             all_steps.append((conv, st))
     all_steps.sort(key=lambda pair: (pair[1].timestamp, pair[1].step_index))
 
-    # --- 1. Rolling Token Quota Windows (always evaluated against ref_now) ---
-    # Antigravity quotas operate on two token-based clocks (never monthly or API-$):
-    #   - 5-hour rolling refresh window (Pro / Ultra)
-    #   - 7-day rolling weekly cap (all tiers; Free is weekly-only)
+    # --- 1. Exact Rolling Usage Windows (always evaluated against ref_now) ---
+    # Exact local token volumes across 5-hour and 7-day rolling windows (no estimated server-side %).
     five_h_cutoff = ref_now - timedelta(hours=5)
     one_h_cutoff = ref_now - timedelta(hours=1)
     weekly_cutoff = ref_now - timedelta(days=7)
 
+    five_h_input = 0
+    five_h_cache = 0
+    five_h_output = 0
     five_h_tokens = 0
     five_h_steps = 0
+    five_h_sessions: set[str] = set()
     oldest_5h_ts: datetime | None = None
 
     one_h_tokens = 0
     oldest_1h_ts: datetime | None = None
 
+    weekly_input = 0
+    weekly_cache = 0
+    weekly_output = 0
     weekly_tokens = 0
     weekly_steps = 0
+    weekly_sessions: set[str] = set()
     oldest_weekly_ts: datetime | None = None
 
-    for _conv, st in all_steps:
+    for conv, st in all_steps:
         tot_tok = st.input_tokens + st.cache_read_tokens + st.output_tokens
 
         if st.timestamp >= five_h_cutoff:
+            five_h_input += st.input_tokens
+            five_h_cache += st.cache_read_tokens
+            five_h_output += st.output_tokens
             five_h_tokens += tot_tok
             five_h_steps += 1
+            five_h_sessions.add(conv.conversation_id)
             if oldest_5h_ts is None or st.timestamp < oldest_5h_ts:
                 oldest_5h_ts = st.timestamp
 
@@ -94,8 +103,12 @@ def compute_dashboard_data(
                 oldest_1h_ts = st.timestamp
 
         if st.timestamp >= weekly_cutoff:
+            weekly_input += st.input_tokens
+            weekly_cache += st.cache_read_tokens
+            weekly_output += st.output_tokens
             weekly_tokens += tot_tok
             weekly_steps += 1
+            weekly_sessions.add(conv.conversation_id)
             if oldest_weekly_ts is None or st.timestamp < oldest_weekly_ts:
                 oldest_weekly_ts = st.timestamp
 
@@ -109,34 +122,12 @@ def compute_dashboard_data(
     else:
         burn_tok_per_min = 0.0
 
-    # 5-Hour rolling token quota
-    five_h_tok_limit = max(0, int(config.five_hour_token_limit))
-    five_h_enabled = five_h_tok_limit > 0
-    if five_h_enabled:
-        five_h_used_pct = min(100.0, (five_h_tokens / five_h_tok_limit) * 100.0)
-        five_h_remaining_pct = max(0.0, 100.0 - five_h_used_pct)
-        five_h_tok_remaining = max(0, five_h_tok_limit - five_h_tokens)
-    else:
-        five_h_used_pct = 0.0
-        five_h_remaining_pct = 0.0
-        five_h_tok_remaining = 0
-
-    reset_5h_sec = (
+    oldest_5h_drops_sec = (
         max(0, int((oldest_5h_ts + timedelta(hours=5) - ref_now).total_seconds()))
-        if (five_h_enabled and oldest_5h_ts is not None)
+        if oldest_5h_ts is not None
         else 0
     )
-
-    projected_exhaustion_sec: int | None = None
-    if five_h_enabled and burn_tok_per_min > 0 and five_h_tok_remaining > 0:
-        projected_exhaustion_sec = int((five_h_tok_remaining / burn_tok_per_min) * 60.0)
-
-    # 7-Day rolling weekly token quota
-    weekly_tok_limit = max(1, int(config.weekly_token_limit))
-    weekly_used_pct = min(100.0, (weekly_tokens / weekly_tok_limit) * 100.0)
-    weekly_remaining_pct = max(0.0, 100.0 - weekly_used_pct)
-    weekly_tok_remaining = max(0, weekly_tok_limit - weekly_tokens)
-    reset_weekly_sec = (
+    oldest_weekly_drops_sec = (
         max(0, int((oldest_weekly_ts + timedelta(days=7) - ref_now).total_seconds()))
         if oldest_weekly_ts is not None
         else 0
@@ -147,17 +138,6 @@ def compute_dashboard_data(
         else 1.0
     )
     avg_tok_per_day = weekly_tokens / weekly_elapsed_days if weekly_tokens > 0 else 0.0
-
-    # Effective remaining quota: weekly ceiling overrides 5h when lower (or on weekly-only Free tier)
-    if not five_h_enabled:
-        effective_remaining_pct = weekly_remaining_pct
-        effective_limiting = "weekly"
-    elif weekly_remaining_pct < five_h_remaining_pct:
-        effective_remaining_pct = weekly_remaining_pct
-        effective_limiting = "weekly"
-    else:
-        effective_remaining_pct = five_h_remaining_pct
-        effective_limiting = "five_hour"
 
     # --- 2. Range-Filtered Totals, Token Types, Models, Timeline, Workspaces ---
     tot_input = 0
@@ -501,7 +481,6 @@ def compute_dashboard_data(
             "hide_projects": hide_projects,
         },
         "config": asdict(config),
-        "plan_presets": PLAN_PRESETS,
         "summary": {
             "range_steps": range_steps,
             "range_sessions": len(active_conv_ids),
@@ -519,32 +498,26 @@ def compute_dashboard_data(
             "cache_hit_rate": round(cache_hit_rate, 1),
         },
         "active_context": primary_conv,
-        "quota": {
-            "plan": config.plan,
-            "plan_label": PLAN_PRESETS.get(config.plan, {}).get("label", "Custom Quota"),
-            "effective_remaining_pct": round(effective_remaining_pct, 1),
-            "limiting_window": effective_limiting,
+        "windows": {
             "five_hour": {
-                "enabled": five_h_enabled,
                 "tokens_used": five_h_tokens,
-                "tokens_limit": five_h_tok_limit,
-                "tokens_remaining": five_h_tok_remaining,
-                "used_pct": round(five_h_used_pct, 1),
-                "remaining_pct": round(five_h_remaining_pct, 1),
+                "input_tokens": five_h_input,
+                "cache_read_tokens": five_h_cache,
+                "output_tokens": five_h_output,
                 "steps": five_h_steps,
-                "reset_in_seconds": reset_5h_sec,
+                "sessions": len(five_h_sessions),
                 "burn_tok_per_min": round(burn_tok_per_min, 1),
-                "projected_exhaustion_seconds": projected_exhaustion_sec,
+                "oldest_drops_in_seconds": oldest_5h_drops_sec,
             },
             "weekly": {
                 "tokens_used": weekly_tokens,
-                "tokens_limit": weekly_tok_limit,
-                "tokens_remaining": weekly_tok_remaining,
-                "used_pct": round(weekly_used_pct, 1),
-                "remaining_pct": round(weekly_remaining_pct, 1),
+                "input_tokens": weekly_input,
+                "cache_read_tokens": weekly_cache,
+                "output_tokens": weekly_output,
                 "steps": weekly_steps,
-                "reset_in_seconds": reset_weekly_sec,
+                "sessions": len(weekly_sessions),
                 "avg_tok_per_day": round(avg_tok_per_day, 1),
+                "oldest_drops_in_seconds": oldest_weekly_drops_sec,
             },
         },
         "token_types": token_types,

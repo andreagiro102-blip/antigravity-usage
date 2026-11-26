@@ -10,7 +10,7 @@ import webbrowser
 from pathlib import Path
 
 from . import __version__
-from .config import PLAN_PRESETS, apply_plan_preset, load_config
+from .config import load_config
 from .dashboard import render_dashboard_html
 from .metrics import VALID_RANGES, compute_dashboard_data
 from .pricing import load_custom_prices
@@ -49,13 +49,13 @@ def _bar(pct: float, width: int = 24) -> str:
 
 def print_terminal_status(data: dict) -> None:
     s = data["summary"]
-    q = data["quota"]
-    fh = q["five_hour"]
-    wk = q["weekly"]
+    w = data["windows"]
+    fh = w["five_hour"]
+    wk = w["weekly"]
     ctx = data["active_context"]
     rk = data["meta"]["range"].upper()
 
-    print(f"\nAntigravity Usage v{__version__}  |  Range: {rk}  |  Plan: {q['plan_label']}")
+    print(f"\nAntigravity Usage v{__version__}  |  Range: {rk}")
     print("=" * 72)
 
     if ctx:
@@ -70,17 +70,15 @@ def print_terminal_status(data: dict) -> None:
         print("Context Window : No conversations with token telemetry found")
 
     print("-" * 72)
-    if fh["enabled"]:
-        print(
-            f"5H Quota Left  : [{_bar(fh['remaining_pct'])}] {fh['remaining_pct']:5.1f}% left  "
-            f"({_fmt_tokens(fh['tokens_used'])} / {_fmt_tokens(fh['tokens_limit'])} tok, resets in {_fmt_duration(fh['reset_in_seconds'])})"
-        )
-    else:
-        print("5H Quota Left  : Weekly-only plan (no 5-hour refresh window)")
     print(
-        f"7D Weekly Left : [{_bar(wk['remaining_pct'])}] {wk['remaining_pct']:5.1f}% left  "
-        f"({_fmt_tokens(wk['tokens_used'])} / {_fmt_tokens(wk['tokens_limit'])} tok, resets in {_fmt_duration(wk['reset_in_seconds'])})"
+        f"5H Window      : {_fmt_tokens(fh['tokens_used']):>9} tokens  "
+        f"({fh['steps']:,} steps · {_fmt_tokens(int(fh['burn_tok_per_min']))} tok/min · {fh['sessions']} sessions)"
     )
+    print(
+        f"7D Window      : {_fmt_tokens(wk['tokens_used']):>9} tokens  "
+        f"({wk['steps']:,} steps · {_fmt_tokens(int(wk['avg_tok_per_day']))}/day · {wk['sessions']} sessions)"
+    )
+    print("Official Quota : Run /usage in Antigravity for server-side % remaining")
 
     print("-" * 72)
     print(
@@ -112,7 +110,7 @@ def print_terminal_status(data: dict) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="antigravity-usage",
-        description="Local real-time usage, context window, remaining quota, and API cost dashboard for Google Antigravity.",
+        description="Local real-time context window, rolling usage, and API-equivalent cost dashboard for Google Antigravity.",
     )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument(
@@ -141,14 +139,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--hide-projects", action="store_true", help="Anonymize workspace and session titles")
     p.add_argument("--prices", type=Path, default=None, help="Path to custom JSON model pricing overrides")
-    p.add_argument(
-        "--plan",
-        choices=sorted(PLAN_PRESETS.keys()),
-        default=None,
-        help="Quota preset (free, pro, ultra, custom)",
-    )
-    p.add_argument("--5h-token-limit", dest="five_hour_token_limit", type=int, default=None, help="Override 5-hour rolling token limit (0 = weekly-only)")
-    p.add_argument("--weekly-token-limit", dest="weekly_token_limit", type=int, default=None, help="Override 7-day rolling weekly token limit")
     return p
 
 
@@ -158,14 +148,6 @@ def main(argv: list[str] | None = None) -> int:
 
     specs = load_custom_prices(args.prices)
     cfg = load_config()
-    if args.plan:
-        cfg = apply_plan_preset(cfg, args.plan)
-    if args.five_hour_token_limit is not None:
-        cfg.five_hour_token_limit = max(0, args.five_hour_token_limit)
-        cfg.plan = "custom"
-    if args.weekly_token_limit is not None and args.weekly_token_limit > 0:
-        cfg.weekly_token_limit = args.weekly_token_limit
-        cfg.plan = "custom"
 
     scanner = AntigravityScanner(args.antigravity_dir)
 

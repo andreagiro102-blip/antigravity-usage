@@ -10,7 +10,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .config import QuotaConfig, apply_plan_preset, save_config
+from .config import DashboardConfig, save_config
 from .dashboard import render_dashboard_html
 from .metrics import VALID_RANGES, compute_dashboard_data
 from .pricing import ModelSpec
@@ -21,7 +21,7 @@ class DashboardState:
     def __init__(
         self,
         scanner: AntigravityScanner,
-        config: QuotaConfig,
+        config: DashboardConfig,
         specs: dict[str, ModelSpec],
         hide_projects: bool = False,
         config_path: Path | None = None,
@@ -47,24 +47,15 @@ class DashboardState:
     def update_config(self, updates: dict) -> dict:
         with self.lock:
             cfg = self.config
-            if "plan" in updates and isinstance(updates["plan"], str):
-                plan_val = updates["plan"].lower().strip()
-                if plan_val != "custom" and updates.get("apply_preset", True):
-                    cfg = apply_plan_preset(cfg, plan_val)
-                else:
-                    cfg.plan = plan_val
-
-            for field_name, cast, allow_zero in (
-                ("five_hour_token_limit", int, True),
-                ("weekly_token_limit", int, False),
-                ("context_warn_pct", float, False),
-                ("context_critical_pct", float, False),
-                ("refresh_seconds", int, False),
+            for field_name, cast in (
+                ("context_warn_pct", float),
+                ("context_critical_pct", float),
+                ("refresh_seconds", int),
             ):
                 if field_name in updates and updates[field_name] is not None:
                     try:
                         val = cast(updates[field_name])
-                        if (allow_zero and val >= 0) or (not allow_zero and val > 0):
+                        if val > 0:
                             setattr(cfg, field_name, val)
                     except (TypeError, ValueError):
                         pass
