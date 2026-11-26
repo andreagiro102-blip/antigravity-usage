@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import calendar
 from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -61,101 +60,104 @@ def compute_dashboard_data(
             all_steps.append((conv, st))
     all_steps.sort(key=lambda pair: (pair[1].timestamp, pair[1].step_index))
 
-    # --- 1. Rolling Quota & Budget Windows (always evaluated against ref_now) ---
+    # --- 1. Rolling Token Quota Windows (always evaluated against ref_now) ---
+    # Antigravity quotas operate on two token-based clocks (never monthly or API-$):
+    #   - 5-hour rolling refresh window (Pro / Ultra)
+    #   - 7-day rolling weekly cap (all tiers; Free is weekly-only)
     five_h_cutoff = ref_now - timedelta(hours=5)
-    day_start_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
-    day_start_utc = day_start_local.astimezone(timezone.utc)
-    month_start_local = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    month_start_utc = month_start_local.astimezone(timezone.utc)
+    one_h_cutoff = ref_now - timedelta(hours=1)
+    weekly_cutoff = ref_now - timedelta(days=7)
 
     five_h_tokens = 0
-    five_h_cost = 0.0
     five_h_steps = 0
     oldest_5h_ts: datetime | None = None
 
-    # Short-term burn rate over last 60 minutes (fallback to 5h window)
-    one_h_cutoff = ref_now - timedelta(hours=1)
     one_h_tokens = 0
-    one_h_cost = 0.0
     oldest_1h_ts: datetime | None = None
 
-    today_tokens = 0
-    today_cost = 0.0
-    month_tokens = 0
-    month_cost = 0.0
+    weekly_tokens = 0
+    weekly_steps = 0
+    oldest_weekly_ts: datetime | None = None
 
     for _conv, st in all_steps:
-        cb = calculate_cost(st.model, st.input_tokens, st.cache_read_tokens, st.output_tokens, catalog)
         tot_tok = st.input_tokens + st.cache_read_tokens + st.output_tokens
 
         if st.timestamp >= five_h_cutoff:
             five_h_tokens += tot_tok
-            five_h_cost += cb.total_cost
             five_h_steps += 1
             if oldest_5h_ts is None or st.timestamp < oldest_5h_ts:
                 oldest_5h_ts = st.timestamp
 
         if st.timestamp >= one_h_cutoff:
             one_h_tokens += tot_tok
-            one_h_cost += cb.total_cost
             if oldest_1h_ts is None or st.timestamp < oldest_1h_ts:
                 oldest_1h_ts = st.timestamp
 
-        if st.timestamp >= day_start_utc:
-            today_tokens += tot_tok
-            today_cost += cb.total_cost
+        if st.timestamp >= weekly_cutoff:
+            weekly_tokens += tot_tok
+            weekly_steps += 1
+            if oldest_weekly_ts is None or st.timestamp < oldest_weekly_ts:
+                oldest_weekly_ts = st.timestamp
 
-        if st.timestamp >= month_start_utc:
-            month_tokens += tot_tok
-            month_cost += cb.total_cost
-
-    # Burn rate & reset math
+    # Token burn rate (tok/min) over last 60 minutes (fallback to 5h window)
     if one_h_tokens > 0 and oldest_1h_ts is not None:
         elapsed_min = max(5.0, (ref_now - oldest_1h_ts).total_seconds() / 60.0)
         burn_tok_per_min = one_h_tokens / elapsed_min
-        burn_usd_per_hr = one_h_cost / (elapsed_min / 60.0)
     elif five_h_tokens > 0 and oldest_5h_ts is not None:
         elapsed_min = max(15.0, (ref_now - oldest_5h_ts).total_seconds() / 60.0)
         burn_tok_per_min = five_h_tokens / elapsed_min
-        burn_usd_per_hr = five_h_cost / (elapsed_min / 60.0)
     else:
         burn_tok_per_min = 0.0
-        burn_usd_per_hr = 0.0
 
-    five_h_tok_limit = max(1, int(config.five_hour_token_limit))
-    five_h_cost_limit = max(0.01, float(config.five_hour_cost_limit))
-    five_h_tok_used_pct = min(100.0, (five_h_tokens / five_h_tok_limit) * 100.0)
-    five_h_cost_used_pct = min(100.0, (five_h_cost / five_h_cost_limit) * 100.0)
-    # Binding constraint is whichever cap is closer to 100%
-    five_h_binding = "tokens" if five_h_tok_used_pct >= five_h_cost_used_pct else "cost"
-    five_h_used_pct = max(five_h_tok_used_pct, five_h_cost_used_pct)
-    five_h_remaining_pct = max(0.0, 100.0 - five_h_used_pct)
-    five_h_tok_remaining = max(0, five_h_tok_limit - five_h_tokens)
-    five_h_cost_remaining = max(0.0, five_h_cost_limit - five_h_cost)
+    # 5-Hour rolling token quota
+    five_h_tok_limit = max(0, int(config.five_hour_token_limit))
+    five_h_enabled = five_h_tok_limit > 0
+    if five_h_enabled:
+        five_h_used_pct = min(100.0, (five_h_tokens / five_h_tok_limit) * 100.0)
+        five_h_remaining_pct = max(0.0, 100.0 - five_h_used_pct)
+        five_h_tok_remaining = max(0, five_h_tok_limit - five_h_tokens)
+    else:
+        five_h_used_pct = 0.0
+        five_h_remaining_pct = 0.0
+        five_h_tok_remaining = 0
 
-    reset_in_sec = (
+    reset_5h_sec = (
         max(0, int((oldest_5h_ts + timedelta(hours=5) - ref_now).total_seconds()))
-        if oldest_5h_ts is not None
+        if (five_h_enabled and oldest_5h_ts is not None)
         else 0
     )
 
     projected_exhaustion_sec: int | None = None
-    if burn_tok_per_min > 0 and five_h_tok_remaining > 0:
+    if five_h_enabled and burn_tok_per_min > 0 and five_h_tok_remaining > 0:
         projected_exhaustion_sec = int((five_h_tok_remaining / burn_tok_per_min) * 60.0)
 
-    # Daily & monthly projections
-    daily_limit = max(0.01, float(config.daily_cost_limit))
-    daily_used_pct = min(100.0, (today_cost / daily_limit) * 100.0)
-    daily_remaining_pct = max(0.0, 100.0 - daily_used_pct)
-    hours_today = max(1.0, (local_now - day_start_local).total_seconds() / 3600.0)
-    projected_eod_usd = (today_cost / hours_today) * 24.0 if today_cost > 0 else 0.0
+    # 7-Day rolling weekly token quota
+    weekly_tok_limit = max(1, int(config.weekly_token_limit))
+    weekly_used_pct = min(100.0, (weekly_tokens / weekly_tok_limit) * 100.0)
+    weekly_remaining_pct = max(0.0, 100.0 - weekly_used_pct)
+    weekly_tok_remaining = max(0, weekly_tok_limit - weekly_tokens)
+    reset_weekly_sec = (
+        max(0, int((oldest_weekly_ts + timedelta(days=7) - ref_now).total_seconds()))
+        if oldest_weekly_ts is not None
+        else 0
+    )
+    weekly_elapsed_days = (
+        max(1.0, (ref_now - oldest_weekly_ts).total_seconds() / 86400.0)
+        if oldest_weekly_ts is not None
+        else 1.0
+    )
+    avg_tok_per_day = weekly_tokens / weekly_elapsed_days if weekly_tokens > 0 else 0.0
 
-    monthly_limit = max(0.01, float(config.monthly_cost_limit))
-    monthly_used_pct = min(100.0, (month_cost / monthly_limit) * 100.0)
-    monthly_remaining_pct = max(0.0, 100.0 - monthly_used_pct)
-    days_in_month = calendar.monthrange(local_now.year, local_now.month)[1]
-    days_elapsed = max(1.0, (local_now - month_start_local).total_seconds() / 86400.0)
-    projected_eom_usd = (month_cost / days_elapsed) * days_in_month if month_cost > 0 else 0.0
+    # Effective remaining quota: weekly ceiling overrides 5h when lower (or on weekly-only Free tier)
+    if not five_h_enabled:
+        effective_remaining_pct = weekly_remaining_pct
+        effective_limiting = "weekly"
+    elif weekly_remaining_pct < five_h_remaining_pct:
+        effective_remaining_pct = weekly_remaining_pct
+        effective_limiting = "weekly"
+    else:
+        effective_remaining_pct = five_h_remaining_pct
+        effective_limiting = "five_hour"
 
     # --- 2. Range-Filtered Totals, Token Types, Models, Timeline, Workspaces ---
     tot_input = 0
@@ -519,43 +521,30 @@ def compute_dashboard_data(
         "active_context": primary_conv,
         "quota": {
             "plan": config.plan,
-            "plan_label": PLAN_PRESETS.get(config.plan, {}).get("label", "Custom Budget"),
+            "plan_label": PLAN_PRESETS.get(config.plan, {}).get("label", "Custom Quota"),
+            "effective_remaining_pct": round(effective_remaining_pct, 1),
+            "limiting_window": effective_limiting,
             "five_hour": {
+                "enabled": five_h_enabled,
                 "tokens_used": five_h_tokens,
                 "tokens_limit": five_h_tok_limit,
                 "tokens_remaining": five_h_tok_remaining,
-                "tokens_used_pct": round(five_h_tok_used_pct, 1),
-                "cost_used": round(five_h_cost, 4),
-                "cost_limit": round(five_h_cost_limit, 2),
-                "cost_remaining": round(five_h_cost_remaining, 4),
-                "cost_used_pct": round(five_h_cost_used_pct, 1),
                 "used_pct": round(five_h_used_pct, 1),
                 "remaining_pct": round(five_h_remaining_pct, 1),
-                "binding": five_h_binding,
                 "steps": five_h_steps,
-                "reset_in_seconds": reset_in_sec,
+                "reset_in_seconds": reset_5h_sec,
                 "burn_tok_per_min": round(burn_tok_per_min, 1),
-                "burn_usd_per_hr": round(burn_usd_per_hr, 3),
                 "projected_exhaustion_seconds": projected_exhaustion_sec,
             },
-            "daily": {
-                "tokens_used": today_tokens,
-                "cost_used": round(today_cost, 4),
-                "cost_limit": round(daily_limit, 2),
-                "cost_remaining": round(max(0.0, daily_limit - today_cost), 4),
-                "used_pct": round(daily_used_pct, 1),
-                "remaining_pct": round(daily_remaining_pct, 1),
-                "projected_eod_usd": round(projected_eod_usd, 2),
-            },
-            "monthly": {
-                "tokens_used": month_tokens,
-                "cost_used": round(month_cost, 4),
-                "cost_limit": round(monthly_limit, 2),
-                "cost_remaining": round(max(0.0, monthly_limit - month_cost), 4),
-                "used_pct": round(monthly_used_pct, 1),
-                "remaining_pct": round(monthly_remaining_pct, 1),
-                "projected_eom_usd": round(projected_eom_usd, 2),
-                "days_in_month": days_in_month,
+            "weekly": {
+                "tokens_used": weekly_tokens,
+                "tokens_limit": weekly_tok_limit,
+                "tokens_remaining": weekly_tok_remaining,
+                "used_pct": round(weekly_used_pct, 1),
+                "remaining_pct": round(weekly_remaining_pct, 1),
+                "steps": weekly_steps,
+                "reset_in_seconds": reset_weekly_sec,
+                "avg_tok_per_day": round(avg_tok_per_day, 1),
             },
         },
         "token_types": token_types,

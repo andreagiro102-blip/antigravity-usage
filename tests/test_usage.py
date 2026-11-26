@@ -179,11 +179,26 @@ class TestScannerAndMetrics(unittest.TestCase):
             self.assertEqual(ctx["compactions"], 1)
             self.assertEqual(ctx["context_limit"], 1_000_000)
 
-            # 5H quota remaining
-            fh = data["quota"]["five_hour"]
+            # 5H & Weekly token quotas (no monthly, no API-$ quota)
+            q = data["quota"]
+            self.assertNotIn("monthly", q)
+            self.assertNotIn("daily", q)
+            fh = q["five_hour"]
+            wk = q["weekly"]
+            self.assertTrue(fh["enabled"])
             self.assertEqual(fh["tokens_used"], 200_000)
             self.assertEqual(fh["tokens_remaining"], 24_800_000)
             self.assertGreater(fh["remaining_pct"], 98.0)
+            self.assertEqual(wk["tokens_used"], 200_000)
+            self.assertEqual(wk["tokens_limit"], 120_000_000)
+            self.assertEqual(wk["tokens_remaining"], 119_800_000)
+
+            # Free tier is weekly-only (no 5-hour window)
+            free_cfg = apply_plan_preset(QuotaConfig(), "free")
+            free_data = compute_dashboard_data(scan, free_cfg, range_key="5h", now=now)
+            self.assertFalse(free_data["quota"]["five_hour"]["enabled"])
+            self.assertEqual(free_data["quota"]["limiting_window"], "weekly")
+            self.assertEqual(free_data["quota"]["weekly"]["tokens_limit"], 20_000_000)
 
             # Token types & models
             self.assertEqual(len(data["token_types"]), 3)
@@ -225,7 +240,8 @@ class TestScannerAndMetrics(unittest.TestCase):
                 with urllib.request.urlopen(req, timeout=3) as resp:
                     updated = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(updated["plan"], "ultra")
-                self.assertEqual(updated["five_hour_token_limit"], 100_000_000)
+                self.assertEqual(updated["five_hour_token_limit"], 125_000_000)
+                self.assertEqual(updated["weekly_token_limit"], 600_000_000)
             finally:
                 srv.shutdown()
                 srv.server_close()

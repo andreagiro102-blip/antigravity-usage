@@ -1,4 +1,4 @@
-"""Quota & budget configuration and plan presets for Antigravity Usage."""
+"""Quota configuration and plan presets for Antigravity Usage."""
 
 from __future__ import annotations
 
@@ -13,9 +13,7 @@ DEFAULT_CONFIG_PATH = Path.home() / ".antigravity-usage" / "config.json"
 class QuotaConfig:
     plan: str = "pro"
     five_hour_token_limit: int = 25_000_000
-    five_hour_cost_limit: float = 15.0
-    daily_cost_limit: float = 25.0
-    monthly_cost_limit: float = 200.0
+    weekly_token_limit: int = 120_000_000
     context_warn_pct: float = 70.0
     context_critical_pct: float = 85.0
     refresh_seconds: int = 5
@@ -24,31 +22,23 @@ class QuotaConfig:
 PLAN_PRESETS: dict[str, dict] = {
     "free": {
         "label": "Antigravity Free",
-        "five_hour_token_limit": 8_000_000,
-        "five_hour_cost_limit": 5.0,
-        "daily_cost_limit": 10.0,
-        "monthly_cost_limit": 50.0,
+        "five_hour_token_limit": 0,  # Free tier refreshes weekly only (no 5-hour window)
+        "weekly_token_limit": 20_000_000,
     },
     "pro": {
         "label": "Antigravity Pro",
         "five_hour_token_limit": 25_000_000,
-        "five_hour_cost_limit": 15.0,
-        "daily_cost_limit": 25.0,
-        "monthly_cost_limit": 200.0,
+        "weekly_token_limit": 120_000_000,
     },
     "ultra": {
         "label": "Antigravity Ultra",
-        "five_hour_token_limit": 100_000_000,
-        "five_hour_cost_limit": 60.0,
-        "daily_cost_limit": 100.0,
-        "monthly_cost_limit": 800.0,
+        "five_hour_token_limit": 125_000_000,
+        "weekly_token_limit": 600_000_000,
     },
     "custom": {
-        "label": "Custom Budget",
+        "label": "Custom Quota",
         "five_hour_token_limit": 25_000_000,
-        "five_hour_cost_limit": 15.0,
-        "daily_cost_limit": 25.0,
-        "monthly_cost_limit": 200.0,
+        "weekly_token_limit": 120_000_000,
     },
 }
 
@@ -84,9 +74,7 @@ def apply_plan_preset(cfg: QuotaConfig, plan: str) -> QuotaConfig:
         return QuotaConfig(
             plan=key,
             five_hour_token_limit=int(preset["five_hour_token_limit"]),
-            five_hour_cost_limit=float(preset["five_hour_cost_limit"]),
-            daily_cost_limit=float(preset["daily_cost_limit"]),
-            monthly_cost_limit=float(preset["monthly_cost_limit"]),
+            weekly_token_limit=int(preset["weekly_token_limit"]),
             context_warn_pct=cfg.context_warn_pct,
             context_critical_pct=cfg.context_critical_pct,
             refresh_seconds=cfg.refresh_seconds,

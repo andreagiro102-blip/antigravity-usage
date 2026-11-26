@@ -704,11 +704,11 @@ tr:last-child td { border-bottom: none; }
       </div>
     </div>
 
-    <!-- 2. Remaining Usage (5H) -->
+    <!-- 2. Remaining Usage -->
     <div class="card kpi-card">
       <div>
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <div class="card-kicker">Remaining Usage (5H)</div>
+          <div class="card-kicker" id="heroQuotaKicker">Remaining Usage (5H)</div>
           <span class="badge badge-cyan" id="heroPlanBadge">Pro</span>
         </div>
         <div class="kpi-val mono" id="heroQuotaPct">—</div>
@@ -720,7 +720,7 @@ tr:last-child td { border-bottom: none; }
         </div>
         <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);margin-top:7px;">
           <span id="heroQuotaReset" class="mono">Resets in —</span>
-          <span id="heroBurnRate" class="mono">$0.00/hr</span>
+          <span id="heroBurnRate" class="mono">0 tok/min</span>
         </div>
       </div>
     </div>
@@ -786,18 +786,18 @@ tr:last-child td { border-bottom: none; }
 
   <!-- QUOTA RUNWAY + TOKEN BREAKDOWN BY TYPE -->
   <section class="mid-grid">
-    <!-- Left: Remaining Quota & Budget Runway -->
+    <!-- Left: Remaining Quota & Runway -->
     <div class="card">
       <div class="card-header">
         <div>
           <div class="card-kicker">Remaining Usage &amp; Runway</div>
-          <div class="card-title" style="margin-top:2px;">Quota Windows &amp; Budget Caps</div>
+          <div class="card-title" style="margin-top:2px;">5-Hour &amp; Weekly Token Quotas</div>
         </div>
         <button class="btn" id="inlineQuotaBtn" style="padding:5px 10px;font-size:11.5px;">Edit Limits</button>
       </div>
       <div id="quotaMeters"></div>
       <div style="font-size:11px;color:var(--text-3);margin-top:12px;line-height:1.45;">
-        Tracked locally against your configured plan &amp; API-equivalent budget caps. Click <strong>Edit Limits</strong> to match your Antigravity tier or custom spend target.
+        Antigravity quotas are token-based across a <strong>5-hour rolling window</strong> and a <strong>7-day weekly cap</strong> (Free refreshes weekly only). API-equivalent cost is tracked separately for cost analysis.
       </div>
     </div>
 
@@ -951,10 +951,10 @@ tr:last-child td { border-bottom: none; }
 <div id="quotaModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="quotaModalTitle">
   <div class="modal">
     <div class="card-header" style="margin-bottom:6px;">
-      <div class="card-title" id="quotaModalTitle">Quota &amp; Budget Settings</div>
+      <div class="card-title" id="quotaModalTitle">Quota &amp; Plan Settings</div>
       <button class="btn" id="closeModalBtn" style="padding:4px 9px;">✕</button>
     </div>
-    <p style="font-size:12px;color:var(--text-2);">Choose a preset or enter custom rolling 5-hour, daily, and monthly caps to track your remaining usage.</p>
+    <p style="font-size:12px;color:var(--text-2);">Choose an Antigravity tier or set custom 5-hour and weekly token limits (set 5-Hour to <code>0</code> for weekly-only plans).</p>
     <div class="preset-grid" id="presetGrid">
       <button class="preset-btn" data-plan="free">Free</button>
       <button class="preset-btn" data-plan="pro">Pro</button>
@@ -963,20 +963,12 @@ tr:last-child td { border-bottom: none; }
     </div>
     <div class="form-grid">
       <div class="field">
-        <label for="inp5hTok">5-Hour Token Limit</label>
-        <input id="inp5hTok" type="number" min="100000" step="1000000">
+        <label for="inp5hTok">5-Hour Token Limit (0 = off)</label>
+        <input id="inp5hTok" type="number" min="0" step="1000000">
       </div>
       <div class="field">
-        <label for="inp5hCost">5-Hour API-$ Limit</label>
-        <input id="inp5hCost" type="number" min="1" step="1">
-      </div>
-      <div class="field">
-        <label for="inpDaily">Daily API-$ Budget</label>
-        <input id="inpDaily" type="number" min="1" step="5">
-      </div>
-      <div class="field">
-        <label for="inpMonthly">Monthly API-$ Budget</label>
-        <input id="inpMonthly" type="number" min="5" step="10">
+        <label for="inpWeeklyTok">Weekly Token Limit (7D)</label>
+        <input id="inpWeeklyTok" type="number" min="1000000" step="5000000">
       </div>
       <div class="field">
         <label for="inpWarn">Context Warn (%)</label>
@@ -1027,8 +1019,10 @@ tr:last-child td { border-bottom: none; }
   function fmtDur(sec) {
     sec = Math.max(0, Math.floor(Number(sec || 0)));
     if (sec === 0) return "ready";
-    const h = Math.floor(sec / 3600);
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
     const m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h`;
     if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
     return `${m}m`;
   }
@@ -1168,9 +1162,7 @@ tr:last-child td { border-bottom: none; }
     modalPlan = cfg.plan || "pro";
     syncPresetButtons();
     $("inp5hTok").value = cfg.five_hour_token_limit;
-    $("inp5hCost").value = cfg.five_hour_cost_limit;
-    $("inpDaily").value = cfg.daily_cost_limit;
-    $("inpMonthly").value = cfg.monthly_cost_limit;
+    $("inpWeeklyTok").value = cfg.weekly_token_limit;
     $("inpWarn").value = cfg.context_warn_pct;
     $("inpCrit").value = cfg.context_critical_pct;
     $("quotaModal").classList.add("open");
@@ -1194,22 +1186,18 @@ tr:last-child td { border-bottom: none; }
     const preset = currentData.plan_presets?.[modalPlan];
     if (preset && modalPlan !== "custom") {
       $("inp5hTok").value = preset.five_hour_token_limit;
-      $("inp5hCost").value = preset.five_hour_cost_limit;
-      $("inpDaily").value = preset.daily_cost_limit;
-      $("inpMonthly").value = preset.monthly_cost_limit;
+      $("inpWeeklyTok").value = preset.weekly_token_limit;
     }
   });
-  ["inp5hTok", "inp5hCost", "inpDaily", "inpMonthly"].forEach((id) => {
+  ["inp5hTok", "inpWeeklyTok"].forEach((id) => {
     $(id).addEventListener("input", () => { modalPlan = "custom"; syncPresetButtons(); });
   });
   $("saveQuotaBtn").addEventListener("click", async () => {
     const payload = {
       plan: modalPlan,
       apply_preset: false,
-      five_hour_token_limit: Number($("inp5hTok").value),
-      five_hour_cost_limit: Number($("inp5hCost").value),
-      daily_cost_limit: Number($("inpDaily").value),
-      monthly_cost_limit: Number($("inpMonthly").value),
+      five_hour_token_limit: Math.max(0, Number($("inp5hTok").value) || 0),
+      weekly_token_limit: Math.max(1, Number($("inpWeeklyTok").value) || 120000000),
       context_warn_pct: Number($("inpWarn").value),
       context_critical_pct: Number($("inpCrit").value),
     };
@@ -1226,24 +1214,31 @@ tr:last-child td { border-bottom: none; }
       Object.values(EMBEDDED_DATA).forEach((d) => {
         Object.assign(d.config, payload);
         d.quota.plan = payload.plan;
-        d.quota.plan_label = d.plan_presets?.[payload.plan]?.label || "Custom Budget";
+        d.quota.plan_label = d.plan_presets?.[payload.plan]?.label || "Custom Quota";
         const fh = d.quota.five_hour;
         fh.tokens_limit = payload.five_hour_token_limit;
-        fh.cost_limit = payload.five_hour_cost_limit;
-        fh.tokens_remaining = Math.max(0, fh.tokens_limit - fh.tokens_used);
-        fh.cost_remaining = Math.max(0, fh.cost_limit - fh.cost_used);
-        fh.tokens_used_pct = Math.min(100, (fh.tokens_used / fh.tokens_limit) * 100);
-        fh.cost_used_pct = Math.min(100, (fh.cost_used / fh.cost_limit) * 100);
-        fh.used_pct = Math.max(fh.tokens_used_pct, fh.cost_used_pct);
-        fh.remaining_pct = Math.max(0, 100 - fh.used_pct);
-        d.quota.daily.cost_limit = payload.daily_cost_limit;
-        d.quota.daily.cost_remaining = Math.max(0, payload.daily_cost_limit - d.quota.daily.cost_used);
-        d.quota.daily.used_pct = Math.min(100, (d.quota.daily.cost_used / payload.daily_cost_limit) * 100);
-        d.quota.daily.remaining_pct = Math.max(0, 100 - d.quota.daily.used_pct);
-        d.quota.monthly.cost_limit = payload.monthly_cost_limit;
-        d.quota.monthly.cost_remaining = Math.max(0, payload.monthly_cost_limit - d.quota.monthly.cost_used);
-        d.quota.monthly.used_pct = Math.min(100, (d.quota.monthly.cost_used / payload.monthly_cost_limit) * 100);
-        d.quota.monthly.remaining_pct = Math.max(0, 100 - d.quota.monthly.used_pct);
+        fh.enabled = fh.tokens_limit > 0;
+        if (fh.enabled) {
+          fh.tokens_remaining = Math.max(0, fh.tokens_limit - fh.tokens_used);
+          fh.used_pct = Math.min(100, (fh.tokens_used / fh.tokens_limit) * 100);
+          fh.remaining_pct = Math.max(0, 100 - fh.used_pct);
+        } else {
+          fh.tokens_remaining = 0;
+          fh.used_pct = 0;
+          fh.remaining_pct = 0;
+        }
+        const wk = d.quota.weekly;
+        wk.tokens_limit = payload.weekly_token_limit;
+        wk.tokens_remaining = Math.max(0, wk.tokens_limit - wk.tokens_used);
+        wk.used_pct = Math.min(100, (wk.tokens_used / wk.tokens_limit) * 100);
+        wk.remaining_pct = Math.max(0, 100 - wk.used_pct);
+        if (!fh.enabled || wk.remaining_pct < fh.remaining_pct) {
+          d.quota.effective_remaining_pct = wk.remaining_pct;
+          d.quota.limiting_window = "weekly";
+        } else {
+          d.quota.effective_remaining_pct = fh.remaining_pct;
+          d.quota.limiting_window = "five_hour";
+        }
       });
       closeModal();
       renderAll(EMBEDDED_DATA[currentRange]);
@@ -1275,14 +1270,20 @@ tr:last-child td { border-bottom: none; }
 
     const q = data.quota;
     const fh = q.five_hour;
+    const wk = q.weekly;
+    const useWeekly = !fh.enabled || q.limiting_window === "weekly";
+    const activeQ = useWeekly ? wk : fh;
+    $("heroQuotaKicker").textContent = useWeekly ? "Remaining Usage (Weekly)" : "Remaining Usage (5H)";
     $("heroPlanBadge").textContent = q.plan_label.replace("Antigravity ", "");
-    $("heroQuotaPct").textContent = `${fh.remaining_pct.toFixed(1)}% left`;
-    $("heroQuotaSub").textContent = `${fmtTokens(fh.tokens_remaining)} tok · ${fmtUsd(fh.cost_remaining)} left`;
+    $("heroQuotaPct").textContent = `${activeQ.remaining_pct.toFixed(1)}% left`;
+    $("heroQuotaSub").textContent = `${fmtTokens(activeQ.tokens_remaining)} / ${fmtTokens(activeQ.tokens_limit)} tokens left`;
     const bar = $("heroQuotaBar");
-    bar.style.width = `${Math.max(2, fh.remaining_pct)}%`;
-    bar.style.background = fh.remaining_pct < 15 ? "var(--rose)" : fh.remaining_pct < 30 ? "var(--amber)" : "linear-gradient(90deg,var(--emerald),var(--cyan))";
-    $("heroQuotaReset").textContent = fh.reset_in_seconds > 0 ? `Resets in ${fmtDur(fh.reset_in_seconds)}` : "Window clear";
-    $("heroBurnRate").textContent = `${fmtUsd(fh.burn_usd_per_hr)}/hr`;
+    bar.style.width = `${Math.max(2, activeQ.remaining_pct)}%`;
+    bar.style.background = activeQ.remaining_pct < 15 ? "var(--rose)" : activeQ.remaining_pct < 30 ? "var(--amber)" : "linear-gradient(90deg,var(--emerald),var(--cyan))";
+    $("heroQuotaReset").textContent = activeQ.reset_in_seconds > 0 ? `Resets in ${fmtDur(activeQ.reset_in_seconds)}` : "Window clear";
+    $("heroBurnRate").textContent = useWeekly
+      ? `${fmtTokens(wk.avg_tok_per_day)}/day`
+      : `${fmtTokens(fh.burn_tok_per_min)} tok/min`;
 
     const s = data.summary;
     $("heroCostVal").textContent = fmtUsd(s.total_cost);
@@ -1451,18 +1452,17 @@ tr:last-child td { border-bottom: none; }
   function renderQuotaMeters(data) {
     const q = data.quota;
     const fh = q.five_hour;
-    const d = q.daily;
-    const m = q.monthly;
+    const wk = q.weekly;
 
     const fhColor = meterColor(fh.used_pct, 70, 85);
-    const dColor = meterColor(d.used_pct, 75, 90);
-    const mColor = meterColor(m.used_pct, 75, 90);
+    const wkColor = meterColor(wk.used_pct, 75, 90);
 
     const runwayText = fh.projected_exhaustion_seconds
       ? `At current burn: ~${fmtDur(fh.projected_exhaustion_seconds)} runway`
-      : `Burn: ${fmtTokens(fh.burn_tok_per_min)}/min`;
+      : `Burn rate: ${fmtTokens(fh.burn_tok_per_min)} tok/min`;
 
-    $("quotaMeters").innerHTML = `
+    const fiveHourHtml = fh.enabled
+      ? `
       <div class="quota-item">
         <div class="quota-head">
           <span class="quota-name">5-Hour Rolling Window <span class="badge badge-indigo" style="margin-left:6px">${esc(q.plan_label)}</span></span>
@@ -1470,36 +1470,40 @@ tr:last-child td { border-bottom: none; }
         </div>
         <div class="bar-track lg"><div class="bar-fill" style="width:${Math.max(2, fh.remaining_pct)}%;background:${fhColor}"></div></div>
         <div class="quota-meta mono">
-          <span>${fmtTokens(fh.tokens_used)} / ${fmtTokens(fh.tokens_limit)} tok (${fmtUsd(fh.cost_used)} / ${fmtUsd(fh.cost_limit)})</span>
+          <span>${fmtTokens(fh.tokens_used)} / ${fmtTokens(fh.tokens_limit)} tokens (${fmtTokens(fh.tokens_remaining)} left)</span>
           <span>${fh.reset_in_seconds > 0 ? "Resets in " + fmtDur(fh.reset_in_seconds) : "Ready"}</span>
         </div>
         <div class="quota-meta" style="margin-top:4px;color:var(--text-3)">
           <span>${runwayText}</span>
-          <span class="mono">${fmtUsd(fh.burn_usd_per_hr)}/hr</span>
+          <span class="mono">${fh.steps.toLocaleString()} steps · ${fmtTokens(fh.burn_tok_per_min)} tok/min</span>
         </div>
-      </div>
-
+      </div>`
+      : `
       <div class="quota-item">
         <div class="quota-head">
-          <span class="quota-name">Daily Budget (Today)</span>
-          <span class="quota-pct mono" style="color:${dColor}">${d.remaining_pct.toFixed(1)}% left</span>
+          <span class="quota-name">5-Hour Rolling Window <span class="badge badge-indigo" style="margin-left:6px">${esc(q.plan_label)}</span></span>
+          <span class="badge badge-amber">Weekly-only tier</span>
         </div>
-        <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, d.remaining_pct)}%;background:${dColor}"></div></div>
-        <div class="quota-meta mono">
-          <span>${fmtUsd(d.cost_used)} / ${fmtUsd(d.cost_limit)} (${fmtUsd(d.cost_remaining)} left)</span>
-          <span>Proj EOD: ${fmtUsd(d.projected_eod_usd)}</span>
+        <div style="font-size:12px;color:var(--text-2);margin-top:4px;">
+          The Free tier refreshes once per week without a 5-hour rolling window. Switch to Pro or Ultra in <strong>Edit Limits</strong> to track 5-hour windows.
         </div>
-      </div>
+      </div>`;
 
+    $("quotaMeters").innerHTML = `
+      ${fiveHourHtml}
       <div class="quota-item">
         <div class="quota-head">
-          <span class="quota-name">Monthly Budget (MTD)</span>
-          <span class="quota-pct mono" style="color:${mColor}">${m.remaining_pct.toFixed(1)}% left</span>
+          <span class="quota-name">Weekly Rate Limit (7-Day Rolling)</span>
+          <span class="quota-pct mono" style="color:${wkColor}">${wk.remaining_pct.toFixed(1)}% left</span>
         </div>
-        <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, m.remaining_pct)}%;background:${mColor}"></div></div>
+        <div class="bar-track lg"><div class="bar-fill" style="width:${Math.max(2, wk.remaining_pct)}%;background:${wkColor}"></div></div>
         <div class="quota-meta mono">
-          <span>${fmtUsd(m.cost_used)} / ${fmtUsd(m.cost_limit)} (${fmtUsd(m.cost_remaining)} left)</span>
-          <span>Proj EOM: ${fmtUsd(m.projected_eom_usd)}</span>
+          <span>${fmtTokens(wk.tokens_used)} / ${fmtTokens(wk.tokens_limit)} tokens (${fmtTokens(wk.tokens_remaining)} left)</span>
+          <span>${wk.reset_in_seconds > 0 ? "Resets in " + fmtDur(wk.reset_in_seconds) : "Ready"}</span>
+        </div>
+        <div class="quota-meta" style="margin-top:4px;color:var(--text-3)">
+          <span>Weekly ceiling overrides 5H refreshes when exhausted</span>
+          <span class="mono">${wk.steps.toLocaleString()} steps · ${fmtTokens(wk.avg_tok_per_day)}/day</span>
         </div>
       </div>
     `;

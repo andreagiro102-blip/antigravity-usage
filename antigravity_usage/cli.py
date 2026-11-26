@@ -30,9 +30,12 @@ def _fmt_tokens(n: int) -> str:
 
 def _fmt_duration(sec: int) -> str:
     if sec <= 0:
-        return "now"
-    hrs, rem = divmod(sec, 3600)
+        return "ready"
+    days, rem = divmod(sec, 86400)
+    hrs, rem = divmod(rem, 3600)
     mins = rem // 60
+    if days > 0:
+        return f"{days}d {hrs}h"
     if hrs > 0:
         return f"{hrs}h {mins:02d}m"
     return f"{mins}m"
@@ -48,8 +51,7 @@ def print_terminal_status(data: dict) -> None:
     s = data["summary"]
     q = data["quota"]
     fh = q["five_hour"]
-    daily = q["daily"]
-    monthly = q["monthly"]
+    wk = q["weekly"]
     ctx = data["active_context"]
     rk = data["meta"]["range"].upper()
 
@@ -68,17 +70,16 @@ def print_terminal_status(data: dict) -> None:
         print("Context Window : No conversations with token telemetry found")
 
     print("-" * 72)
+    if fh["enabled"]:
+        print(
+            f"5H Quota Left  : [{_bar(fh['remaining_pct'])}] {fh['remaining_pct']:5.1f}% left  "
+            f"({_fmt_tokens(fh['tokens_used'])} / {_fmt_tokens(fh['tokens_limit'])} tok, resets in {_fmt_duration(fh['reset_in_seconds'])})"
+        )
+    else:
+        print("5H Quota Left  : Weekly-only plan (no 5-hour refresh window)")
     print(
-        f"5H Quota Left  : [{_bar(fh['remaining_pct'])}] {fh['remaining_pct']:5.1f}% left  "
-        f"({_fmt_tokens(fh['tokens_used'])} / {_fmt_tokens(fh['tokens_limit'])}, resets in {_fmt_duration(fh['reset_in_seconds'])})"
-    )
-    print(
-        f"Daily Budget   : [{_bar(daily['remaining_pct'])}] {daily['remaining_pct']:5.1f}% left  "
-        f"(${daily['cost_used']:.2f} / ${daily['cost_limit']:.2f})"
-    )
-    print(
-        f"Monthly Budget : [{_bar(monthly['remaining_pct'])}] {monthly['remaining_pct']:5.1f}% left  "
-        f"(${monthly['cost_used']:.2f} / ${monthly['cost_limit']:.2f})"
+        f"7D Weekly Left : [{_bar(wk['remaining_pct'])}] {wk['remaining_pct']:5.1f}% left  "
+        f"({_fmt_tokens(wk['tokens_used'])} / {_fmt_tokens(wk['tokens_limit'])} tok, resets in {_fmt_duration(wk['reset_in_seconds'])})"
     )
 
     print("-" * 72)
@@ -146,10 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Quota preset (free, pro, ultra, custom)",
     )
-    p.add_argument("--5h-token-limit", dest="five_hour_token_limit", type=int, default=None, help="Override 5-hour token limit")
-    p.add_argument("--5h-cost-limit", dest="five_hour_cost_limit", type=float, default=None, help="Override 5-hour API-$ limit")
-    p.add_argument("--daily-budget", type=float, default=None, help="Override daily API-$ budget")
-    p.add_argument("--monthly-budget", type=float, default=None, help="Override monthly API-$ budget")
+    p.add_argument("--5h-token-limit", dest="five_hour_token_limit", type=int, default=None, help="Override 5-hour rolling token limit (0 = weekly-only)")
+    p.add_argument("--weekly-token-limit", dest="weekly_token_limit", type=int, default=None, help="Override 7-day rolling weekly token limit")
     return p
 
 
@@ -161,17 +160,11 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config()
     if args.plan:
         cfg = apply_plan_preset(cfg, args.plan)
-    if args.five_hour_token_limit:
-        cfg.five_hour_token_limit = args.five_hour_token_limit
+    if args.five_hour_token_limit is not None:
+        cfg.five_hour_token_limit = max(0, args.five_hour_token_limit)
         cfg.plan = "custom"
-    if args.five_hour_cost_limit:
-        cfg.five_hour_cost_limit = args.five_hour_cost_limit
-        cfg.plan = "custom"
-    if args.daily_budget:
-        cfg.daily_cost_limit = args.daily_budget
-        cfg.plan = "custom"
-    if args.monthly_budget:
-        cfg.monthly_cost_limit = args.monthly_budget
+    if args.weekly_token_limit is not None and args.weekly_token_limit > 0:
+        cfg.weekly_token_limit = args.weekly_token_limit
         cfg.plan = "custom"
 
     scanner = AntigravityScanner(args.antigravity_dir)

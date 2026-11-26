@@ -54,19 +54,17 @@ class DashboardState:
                 else:
                     cfg.plan = plan_val
 
-            for field_name, cast in (
-                ("five_hour_token_limit", int),
-                ("five_hour_cost_limit", float),
-                ("daily_cost_limit", float),
-                ("monthly_cost_limit", float),
-                ("context_warn_pct", float),
-                ("context_critical_pct", float),
-                ("refresh_seconds", int),
+            for field_name, cast, allow_zero in (
+                ("five_hour_token_limit", int, True),
+                ("weekly_token_limit", int, False),
+                ("context_warn_pct", float, False),
+                ("context_critical_pct", float, False),
+                ("refresh_seconds", int, False),
             ):
                 if field_name in updates and updates[field_name] is not None:
                     try:
                         val = cast(updates[field_name])
-                        if val > 0:
+                        if (allow_zero and val >= 0) or (not allow_zero and val > 0):
                             setattr(cfg, field_name, val)
                     except (TypeError, ValueError):
                         pass
