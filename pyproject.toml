@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "antigravity-usage"
 version = "0.1.0"
-description = "Local real-time usage, context window, remaining quota, and API-equivalent cost dashboard for Google Antigravity."
+description = "Real-time local telemetry dashboard for Google Antigravity: live context window, exact 5H & 7D rolling token activity, API-equivalent costs, and model/token breakdowns."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
