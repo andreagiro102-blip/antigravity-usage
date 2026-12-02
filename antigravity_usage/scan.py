@@ -14,7 +14,7 @@ from .pricing import normalize_model
 
 
 def default_antigravity_dir() -> Path:
-    env = os.environ.get("ANTIGRAVITY_DIR")
+    env = os.environ.get("ANTIGRAVITY_DIR") or os.environ.get("ANTIGRAVITY_DATA_DIR")
     if env:
         return Path(env).expanduser()
     return Path.home() / ".gemini" / "antigravity"
@@ -80,6 +80,7 @@ class ConversationRecord:
     started_at: datetime | None = None
     last_activity: datetime | None = None
     prompt_count: int = 0
+    prompt_timestamps: list[datetime] = field(default_factory=list)
     compaction_count: int = 0
     last_model: str = "unknown"
     last_raw_model: str = ""
@@ -110,7 +111,8 @@ class AntigravityScanner:
         meta: dict[str, dict] = {}
         con = None
         try:
-            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+            db_uri = db_path.resolve().as_uri() + "?mode=ro"
+            con = sqlite3.connect(db_uri, uri=True, timeout=2.0)
             cur = con.cursor()
             rows = cur.execute(
                 """
@@ -178,6 +180,8 @@ class AntigravityScanner:
 
                     if step_type == "USER_INPUT" and source == "USER_EXPLICIT":
                         rec.prompt_count += 1
+                        if ts is not None:
+                            rec.prompt_timestamps.append(ts)
 
                     raw_model = obj.get("model")
                     if isinstance(raw_model, str) and raw_model.strip():
@@ -278,6 +282,7 @@ class AntigravityScanner:
                     started_at=base_rec.started_at,
                     last_activity=base_rec.last_activity,
                     prompt_count=base_rec.prompt_count,
+                    prompt_timestamps=base_rec.prompt_timestamps,
                     compaction_count=base_rec.compaction_count,
                     last_model=base_rec.last_model,
                     last_raw_model=base_rec.last_raw_model,

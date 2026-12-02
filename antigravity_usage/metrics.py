@@ -257,8 +257,8 @@ def compute_dashboard_data(
         ma["total_cost"] += cb.total_cost
         ma["cache_savings"] += cb.cache_savings
 
-        # Per-workspace
-        ws_name = "Hidden workspace" if hide_projects else conv.workspace
+        # Per-workspace (keep distinct names during aggregation, anonymize after ranking)
+        ws_name = conv.workspace
         if ws_name not in ws_agg:
             ws_agg[ws_name] = {
                 "name": ws_name,
@@ -306,8 +306,13 @@ def compute_dashboard_data(
         tb["cost"] += cb.total_cost
         tb["steps"] += 1
 
-    for cid in active_conv_ids:
-        range_prompts += scan.conversations[cid].prompt_count
+    for conv in scan.conversations.values():
+        if cutoff is None:
+            range_prompts += conv.prompt_count
+        elif conv.prompt_timestamps:
+            range_prompts += sum(1 for ts in conv.prompt_timestamps if ts >= cutoff)
+        elif conv.conversation_id in active_conv_ids:
+            range_prompts += conv.prompt_count
 
     tot_tokens = tot_input + tot_cache + tot_output
     tot_prompt_tokens = tot_input + tot_cache
@@ -347,7 +352,7 @@ def compute_dashboard_data(
         models_list.append(ma)
     models_list.sort(key=lambda m: (m["total_cost"], m["total_tokens"]), reverse=True)
 
-    # Finalize workspaces list
+    # Finalize workspaces list (consistent Project 1, 2... aliases when hide_projects is set)
     workspaces_list = []
     for wa in ws_agg.values():
         p_tok = wa["input_tokens"] + wa["cache_read_tokens"]
@@ -363,6 +368,12 @@ def compute_dashboard_data(
             }
         )
     workspaces_list.sort(key=lambda w: (w["cost"], w["total_tokens"]), reverse=True)
+    ws_alias: dict[str, str] = {}
+    if hide_projects:
+        for i, w in enumerate(workspaces_list):
+            alias = f"Project {i + 1}"
+            ws_alias[w["name"]] = alias
+            w["name"] = alias
 
     # Finalize timeline
     timeline = [timeline_buckets[k] for k in sorted(timeline_buckets.keys())]
@@ -433,7 +444,12 @@ def compute_dashboard_data(
         )
 
         title = f"Session #{idx + 1}" if hide_projects else (conv.title or f"Session {conv.conversation_id[:8]}")
-        workspace = "Hidden workspace" if hide_projects else conv.workspace
+        if hide_projects:
+            if conv.workspace not in ws_alias:
+                ws_alias[conv.workspace] = f"Project {len(ws_alias) + 1}"
+            workspace = ws_alias[conv.workspace]
+        else:
+            workspace = conv.workspace
 
         conversations_payload.append(
             {

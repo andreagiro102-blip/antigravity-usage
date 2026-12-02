@@ -28,17 +28,14 @@ def _fmt_tokens(n: int) -> str:
     return str(n)
 
 
-def _fmt_duration(sec: int) -> str:
-    if sec <= 0:
-        return "ready"
-    days, rem = divmod(sec, 86400)
-    hrs, rem = divmod(rem, 3600)
-    mins = rem // 60
-    if days > 0:
-        return f"{days}d {hrs}h"
-    if hrs > 0:
-        return f"{hrs}h {mins:02d}m"
-    return f"{mins}m"
+def _safe_text(s: str) -> str:
+    """Replace characters unsupported by legacy console encodings (e.g. Windows cp1252)."""
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        s.encode(enc)
+        return s
+    except UnicodeEncodeError:
+        return s.encode(enc, errors="replace").decode(enc, errors="replace")
 
 
 def _bar(pct: float, width: int = 24) -> str:
@@ -64,7 +61,9 @@ def print_terminal_status(data: dict) -> None:
             f"({_fmt_tokens(ctx['current_context'])} / {_fmt_tokens(ctx['context_limit'])})"
         )
         print(
-            f"  Session      : {ctx['title'][:42]}  ({ctx['model_label']}, {ctx['compactions']} compactions)"
+            _safe_text(
+                f"  Session      : {ctx['title'][:42]}  ({ctx['model_label']}, {ctx['compactions']} compactions)"
+            )
         )
     else:
         print("Context Window : No conversations with token telemetry found")
@@ -146,7 +145,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    specs = load_custom_prices(args.prices)
+    try:
+        specs = load_custom_prices(args.prices)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        print(f"Could not load --prices file: {exc}", file=sys.stderr)
+        return 1
     cfg = load_config()
 
     scanner = AntigravityScanner(args.antigravity_dir)

@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,15 +34,27 @@ class TestPricing(unittest.TestCase):
         self.assertEqual(normalize_model("unknown-future-model-99"), "unknown-future-model-99")
 
     def test_cost_and_cache_savings(self) -> None:
-        # gemini-4-neon: $1.25/M in, $0.125/M cache, $10.00/M out
+        # gemini-4-neon (2026-12 unified): $2.50/M in, $0.25/M cache, $15.00/M out
         cb = calculate_cost("gemini-4-neon-high", 100_000, 900_000, 10_000)
         self.assertTrue(cb.priced)
-        self.assertAlmostEqual(cb.input_cost, 0.125, places=6)
-        self.assertAlmostEqual(cb.cache_read_cost, 0.1125, places=6)
-        self.assertAlmostEqual(cb.output_cost, 0.10, places=6)
-        self.assertAlmostEqual(cb.total_cost, 0.3375, places=6)
-        # Uncached: 1M input ($1.25) + 10k out ($0.10) = $1.35 -> savings = $1.0125
-        self.assertAlmostEqual(cb.cache_savings, 1.0125, places=6)
+        self.assertAlmostEqual(cb.input_cost, 0.25, places=6)
+        self.assertAlmostEqual(cb.cache_read_cost, 0.225, places=6)
+        self.assertAlmostEqual(cb.output_cost, 0.15, places=6)
+        self.assertAlmostEqual(cb.total_cost, 0.625, places=6)
+        # Uncached: 1M input ($2.50) + 10k out ($0.15) = $2.65 -> savings = $2.025
+        self.assertAlmostEqual(cb.cache_savings, 2.025, places=6)
+
+    def test_claude_aligned_and_long_context_pricing(self) -> None:
+        # claude-opus-5-5: $4/M in, $0.20/M cache, $20/M out
+        cb_opus = calculate_cost("claude-opus-5-5-medium", 1_000_000, 0, 100_000)
+        self.assertTrue(cb_opus.priced)
+        self.assertAlmostEqual(cb_opus.total_cost, 6.0, places=6)
+
+        # claude-haiku-5-5: <=100K standard vs >100K long-context tier
+        cb_short = calculate_cost("claude-haiku-5-5", 100_000, 0, 100_000)
+        cb_long = calculate_cost("claude-haiku-5-5", 100_001, 0, 100_000)
+        self.assertAlmostEqual(cb_short.total_cost, 0.06, places=6)
+        self.assertAlmostEqual(cb_long.total_cost, 0.3000005, places=6)
 
     def test_custom_prices_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -239,9 +252,88 @@ class TestScannerAndMetrics(unittest.TestCase):
                 self.assertEqual(updated["context_warn_pct"], 65.0)
                 self.assertEqual(updated["context_critical_pct"], 80.0)
                 self.assertEqual(updated["refresh_seconds"], 10)
+
+                # Cross-origin POST must be rejected (CSRF protection)
+                bad_origin = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/config",
+                    data=json.dumps({"refresh_seconds": 3}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                    urllib.request.urlopen(bad_origin, timeout=3)
+                self.assertEqual(ctx_err.exception.code, 403)
+                ctx_err.exception.close()
+
+                # Non-JSON Content-Type rejected
+                bad_ctype = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/config",
+                    data=b'{"refresh_seconds": 3}',
+                    headers={"Content-Type": "text/plain"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_err2:
+                    urllib.request.urlopen(bad_ctype, timeout=3)
+                self.assertEqual(ctx_err2.exception.code, 415)
+                ctx_err2.exception.close()
+
+                # Out-of-range / Infinity values ignored safely
+                bad_vals = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/config",
+                    data=b'{"context_warn_pct": 1e999, "refresh_seconds": 99999}',
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(bad_vals, timeout=3) as resp:
+                    kept = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(kept["context_warn_pct"], 65.0)
+                self.assertEqual(kept["refresh_seconds"], 10)
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_hide_projects_preserves_distinct_aliases_and_range_prompts(self) -> None:
+        now = datetime(2026, 12, 1, 18, 0, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._build_fixture(root, now)
+            # Add a second workspace + an old prompt outside 5h
+            conv2 = "conv-3333-4444"
+            logs2 = root / "brain" / conv2 / ".system_generated" / "logs"
+            logs2.mkdir(parents=True)
+            t_old = (now - timedelta(days=3)).isoformat().replace("+00:00", "Z")
+            t_new = (now - timedelta(minutes=2)).isoformat().replace("+00:00", "Z")
+            recs = [
+                {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": t_old},
+                {"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": t_new},
+                {
+                    "step_index": 2,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": t_new,
+                    "model": "gemini-4-neon-high",
+                    "input_tokens": 10_000,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 500,
+                },
+            ]
+            (logs2 / "transcript.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+            con = sqlite3.connect(root / "conversation_summaries.db")
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, '', 0, '', 0)",
+                (conv2, "Second Project", json.dumps(["file:///Users/dev/other-repo"])),
+            )
+            con.commit()
+            con.close()
+
+            scan = AntigravityScanner(root).scan()
+            data_5h = compute_dashboard_data(scan, DashboardConfig(), range_key="5h", hide_projects=True, now=now)
+            # Only 2 prompts fell inside the 5h window (1 in conv-1, 1 recent in conv-2; old 3d prompt excluded)
+            self.assertEqual(data_5h["summary"]["range_prompts"], 2)
+            ws_names = [w["name"] for w in data_5h["workspaces"]]
+            self.assertEqual(ws_names, ["Project 1", "Project 2"])
+            self.assertNotIn("my-repo", json.dumps(data_5h))
+            self.assertNotIn("other-repo", json.dumps(data_5h))
 
 
 if __name__ == "__main__":

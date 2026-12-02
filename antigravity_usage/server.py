@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import urllib.parse
 from dataclasses import asdict
@@ -47,18 +48,25 @@ class DashboardState:
     def update_config(self, updates: dict) -> dict:
         with self.lock:
             cfg = self.config
-            for field_name, cast in (
-                ("context_warn_pct", float),
-                ("context_critical_pct", float),
-                ("refresh_seconds", int),
-            ):
+            bounds = (
+                ("context_warn_pct", float, 1.0, 99.0),
+                ("context_critical_pct", float, 1.0, 100.0),
+                ("refresh_seconds", int, 2, 300),
+            )
+            for field_name, cast, lo, hi in bounds:
                 if field_name in updates and updates[field_name] is not None:
+                    raw_val = updates[field_name]
+                    if isinstance(raw_val, bool):
+                        continue
                     try:
-                        val = cast(updates[field_name])
-                        if val > 0:
+                        val = cast(raw_val)
+                        if math.isfinite(val) and lo <= val <= hi:
                             setattr(cfg, field_name, val)
                     except (TypeError, ValueError):
                         pass
+
+            if cfg.context_warn_pct >= cfg.context_critical_pct:
+                cfg.context_warn_pct = max(1.0, cfg.context_critical_pct - 5.0)
 
             self.config = cfg
             try:
@@ -124,15 +132,33 @@ def create_server(
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
+        def _is_allowed_origin(self) -> bool:
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            parsed_origin = urllib.parse.urlparse(origin)
+            return parsed_origin.hostname in ("127.0.0.1", "localhost", "::1", host)
+
         def do_POST(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path != "/api/config":
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
 
+            if not self._is_allowed_origin():
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Cross-origin POST not allowed"})
+                return
+
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Expected Content-Type: application/json"})
+                return
+
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(min(length, 65_536))
+                if length < 0 or length > 65_536:
+                    raise ValueError("Invalid Content-Length")
+                raw = self.rfile.read(length)
                 updates = json.loads(raw.decode("utf-8"))
                 if not isinstance(updates, dict):
                     raise ValueError("Expected JSON object")
