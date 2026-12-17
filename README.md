@@ -3,7 +3,7 @@
 **Real-time local telemetry dashboard for Google Antigravity** — track your active **context window**, **exact 5-hour & 7-day rolling token activity**, **API-equivalent costs**, and **token breakdown by type and model** without sending a single byte off your machine.
 
 <p align="center">
-  <img src="assets/demo.gif" alt="Antigravity Usage presentation preview" width="760">
+  <img src="assets/demo.gif" alt="Antigravity Usage live demo" width="840">
 </p>
 
 > Zero external Python dependencies (Python 3.10+ stdlib only) · 100% local · Reads `~/.gemini/antigravity` directly · Dark & Light themes · Live 5s auto-refresh, terminal `--status`, and offline HTML `--snapshot`.
