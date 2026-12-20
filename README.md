@@ -14,11 +14,11 @@
 
 | Metric | What You See |
 | --- | --- |
-| **Context Window Inspector** | Live context fill (`input + cache_read` tokens vs model limit), headroom left, warn/critical thresholds, and a per-step **context growth & compaction timeline** with `CHECKPOINT` drop markers. |
-| **Rolling Usage Windows (5H & 7D)** | 100% exact local token volumes, Cache/Input/Output composition, step/session counts, and burn rates (`tok/min` for 5H, `tok/day` for 7D) — no guessed quota percentages. |
-| **API-Equivalent Costs** | Total, hourly, daily, per-model, per-workspace, and per-session API list-price estimates, plus **Prompt Cache Savings** (what the same workload would have cost uncached). |
-| **Token Breakdown by Type** | Interactive donut & table comparing **Cache Read**, **Input (Uncached)**, and **Output** by token share, cost share, and effective `$/1M` rate. |
-| **Model Breakdown** | Stacked bar chart & table across Gemini 4 (`Neon`, `Hydrogen`, `Carbon`, `Argon`, `Pro`, `Flash`), Gemini 3/2.5, and Claude models (`Opus 5.5`, `Sonnet 4.6`, etc.) with context limits and cache hit rates. |
+| **Context Window Inspector** | Live context fill (`input + cache_read + cache_write` tokens vs model limit), headroom left, warn/critical thresholds, and a per-step **context growth & compaction timeline** with `CHECKPOINT` drop markers. |
+| **Rolling Usage Windows (5H & 7D)** | 100% exact local token volumes, Cache Read/Write/Input/Output composition, step/session counts, and burn rates (`tok/min` for 5H, `tok/day` for 7D) — no guessed quota percentages. |
+| **API-Equivalent Costs** | Total, hourly, daily, per-model, per-workspace, and per-session API list-price estimates (with per-family cache write rates: `1.25x` input on Claude, `1.0x` on Gemini), plus **Prompt Cache Savings** (what the same workload would have cost uncached). |
+| **Token Breakdown by Type** | Interactive donut & table comparing **Cache Read**, **Cache Write** (when explicitly logged), **Input (Uncached)**, and **Output** by token share, cost share, and effective `$/1M` rate. |
+| **Model Breakdown** | Stacked bar chart & table across Gemini (`Helium`, `Neon`, `Hydrogen`, `Carbon`, `Argon`, `Pro`, `Flash`), Gemini 3/2.5, and Claude models (`Opus 5.5`, `Sonnet 4.6`, etc.) with context limits and cache hit rates. |
 | **Workspaces & Sessions** | Per-project spend/volume plus a clickable **Recent Conversations** list that loads any session straight into the Context Window Inspector. |
 
 ---

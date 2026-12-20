@@ -64,6 +64,7 @@ class TokenStep:
     model: str
     input_tokens: int
     cache_read_tokens: int
+    cache_write_tokens: int
     output_tokens: int
     context_tokens: int
     is_checkpoint: bool
@@ -194,20 +195,24 @@ class AntigravityScanner:
 
                     inp = obj.get("input_tokens")
                     cache = obj.get("cache_read_tokens")
+                    cache_write = obj.get("cache_write_tokens")
+                    if cache_write is None:
+                        cache_write = obj.get("cache_creation_input_tokens")
                     out = obj.get("output_tokens")
 
                     if (
-                        (inp is not None or cache is not None or out is not None)
+                        (inp is not None or cache is not None or cache_write is not None or out is not None)
                         and ts is not None
                     ):
                         inp_i = max(0, int(inp or 0))
                         cache_i = max(0, int(cache or 0))
+                        cw_i = max(0, int(cache_write or 0))
                         out_i = max(0, int(out or 0))
-                        if inp_i == 0 and cache_i == 0 and out_i == 0:
+                        if inp_i == 0 and cache_i == 0 and cw_i == 0 and out_i == 0:
                             continue
                         eff_raw = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else last_raw_model
                         eff_model = normalize_model(eff_raw) if eff_raw else last_model
-                        ctx_tokens = inp_i + cache_i
+                        ctx_tokens = inp_i + cache_i + cw_i
                         rec.steps.append(
                             TokenStep(
                                 conversation_id=conv_id,
@@ -218,6 +223,7 @@ class AntigravityScanner:
                                 model=eff_model,
                                 input_tokens=inp_i,
                                 cache_read_tokens=cache_i,
+                                cache_write_tokens=cw_i,
                                 output_tokens=out_i,
                                 context_tokens=ctx_tokens,
                                 is_checkpoint=is_checkpoint,

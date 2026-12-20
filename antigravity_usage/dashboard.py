@@ -51,6 +51,8 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   --indigo-soft: rgba(99, 102, 241, 0.16);
   --cyan: #22d3ee;
   --cyan-soft: rgba(34, 211, 238, 0.15);
+  --violet: #a855f7;
+  --violet-soft: rgba(168, 85, 247, 0.16);
   --amber: #f59e0b;
   --amber-soft: rgba(245, 158, 11, 0.16);
   --emerald: #10b981;
@@ -77,6 +79,8 @@ html[data-theme="light"] {
   --indigo-soft: rgba(79, 70, 229, 0.11);
   --cyan: #0891b2;
   --cyan-soft: rgba(8, 145, 178, 0.11);
+  --violet: #7c3aed;
+  --violet-soft: rgba(124, 58, 237, 0.11);
   --amber: #d97706;
   --amber-soft: rgba(217, 119, 6, 0.12);
   --emerald: #059669;
@@ -717,6 +721,7 @@ tr:last-child td { border-bottom: none; }
       <div style="margin-top:12px;">
         <div class="bar-track lg" id="hero5hBar">
           <div class="bar-seg" style="width:0%;background:#22d3ee" title="Cache Read"></div>
+          <div class="bar-seg" style="width:0%;background:#a855f7" title="Cache Write"></div>
           <div class="bar-seg" style="width:0%;background:#6366f1" title="Input"></div>
           <div class="bar-seg" style="width:0%;background:#f59e0b" title="Output"></div>
         </div>
@@ -738,7 +743,7 @@ tr:last-child td { border-bottom: none; }
         <div class="kpi-sub" id="heroCostSub">—</div>
       </div>
       <div class="mono" style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);margin-top:12px;padding-top:9px;border-top:1px solid var(--border);" id="heroCostSplit">
-        <span>In $0</span><span>Cache $0</span><span>Out $0</span>
+        <span>In $0</span><span>CR $0</span><span>CW $0</span><span>Out $0</span>
       </div>
     </div>
 
@@ -755,11 +760,13 @@ tr:last-child td { border-bottom: none; }
       <div style="margin-top:12px;">
         <div class="bar-track lg" id="heroTokBar">
           <div class="bar-seg" style="width:0%;background:#22d3ee" title="Cache Read"></div>
+          <div class="bar-seg" style="width:0%;background:#a855f7" title="Cache Write"></div>
           <div class="bar-seg" style="width:0%;background:#6366f1" title="Input"></div>
           <div class="bar-seg" style="width:0%;background:#f59e0b" title="Output"></div>
         </div>
-        <div class="legend-row" style="margin-top:7px;gap:12px;font-size:11px;">
-          <span class="legend-item"><span class="swatch" style="background:#22d3ee"></span>Cache</span>
+        <div class="legend-row" style="margin-top:7px;gap:10px;font-size:11px;">
+          <span class="legend-item"><span class="swatch" style="background:#22d3ee"></span>Read</span>
+          <span class="legend-item"><span class="swatch" style="background:#a855f7"></span>Write</span>
           <span class="legend-item"><span class="swatch" style="background:#6366f1"></span>Input</span>
           <span class="legend-item"><span class="swatch" style="background:#f59e0b"></span>Output</span>
         </div>
@@ -808,7 +815,7 @@ tr:last-child td { border-bottom: none; }
       <div class="card-header">
         <div>
           <div class="card-kicker">Token Breakdown by Type</div>
-          <div class="card-title" style="margin-top:2px;">Cache Read vs Input (Uncached) vs Output</div>
+          <div class="card-title" style="margin-top:2px;">Cache Read vs Cache Write vs Input vs Output</div>
         </div>
         <div class="segmented" id="typeModeBar">
           <button class="seg-btn active" data-mode="tokens">By Tokens</button>
@@ -847,6 +854,7 @@ tr:last-child td { border-bottom: none; }
       <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
         <div class="legend-row">
           <span class="legend-item"><span class="swatch" style="background:#22d3ee"></span>Cache Read</span>
+          <span class="legend-item"><span class="swatch" style="background:#a855f7"></span>Cache Write</span>
           <span class="legend-item"><span class="swatch" style="background:#6366f1"></span>Input</span>
           <span class="legend-item"><span class="swatch" style="background:#f59e0b"></span>Output</span>
         </div>
@@ -866,6 +874,7 @@ tr:last-child td { border-bottom: none; }
             <th class="right">Steps</th>
             <th class="right">Input</th>
             <th class="right">Cache Read</th>
+            <th class="right">Cache Write</th>
             <th class="right">Output</th>
             <th class="right">Cache Hit</th>
             <th class="right">API Cost</th>
@@ -1215,8 +1224,9 @@ tr:last-child td { border-bottom: none; }
     const fhSegs = $("hero5hBar").children;
     const fhTot = Math.max(1, fh.tokens_used);
     fhSegs[0].style.width = (fh.cache_read_tokens / fhTot * 100) + "%";
-    fhSegs[1].style.width = (fh.input_tokens / fhTot * 100) + "%";
-    fhSegs[2].style.width = (fh.output_tokens / fhTot * 100) + "%";
+    fhSegs[1].style.width = ((fh.cache_write_tokens || 0) / fhTot * 100) + "%";
+    fhSegs[2].style.width = (fh.input_tokens / fhTot * 100) + "%";
+    fhSegs[3].style.width = (fh.output_tokens / fhTot * 100) + "%";
     $("heroBurnRate").textContent = `${fmtTokens(fh.burn_tok_per_min)} tok/min`;
     $("hero7dSummary").textContent = `7D: ${fmtTokens(wk.tokens_used)}`;
 
@@ -1224,7 +1234,7 @@ tr:last-child td { border-bottom: none; }
     $("heroCostVal").textContent = fmtUsd(s.total_cost);
     $("heroCacheSaved").textContent = `Saved ${fmtUsd(s.cache_savings)}`;
     $("heroCostSub").textContent = `Without cache: ${fmtUsd(s.uncached_equivalent_cost)}`;
-    $("heroCostSplit").innerHTML = `<span>In ${fmtUsd(s.input_cost)}</span><span>Cache ${fmtUsd(s.cache_read_cost)}</span><span>Out ${fmtUsd(s.output_cost)}</span>`;
+    $("heroCostSplit").innerHTML = `<span>In ${fmtUsd(s.input_cost)}</span><span>CR ${fmtUsd(s.cache_read_cost)}</span><span>CW ${fmtUsd(s.cache_write_cost || 0)}</span><span>Out ${fmtUsd(s.output_cost)}</span>`;
 
     $("heroTokVal").textContent = fmtTokens(s.total_tokens);
     $("heroCacheHit").textContent = `${s.cache_hit_rate.toFixed(1)}% cache hit`;
@@ -1232,8 +1242,9 @@ tr:last-child td { border-bottom: none; }
     const segs = $("heroTokBar").children;
     const tot = Math.max(1, s.total_tokens);
     segs[0].style.width = (s.cache_read_tokens / tot * 100) + "%";
-    segs[1].style.width = (s.input_tokens / tot * 100) + "%";
-    segs[2].style.width = (s.output_tokens / tot * 100) + "%";
+    segs[1].style.width = ((s.cache_write_tokens || 0) / tot * 100) + "%";
+    segs[2].style.width = (s.input_tokens / tot * 100) + "%";
+    segs[3].style.width = (s.output_tokens / tot * 100) + "%";
   }
 
   function renderContextInspector(data) {
@@ -1365,6 +1376,7 @@ tr:last-child td { border-bottom: none; }
           <div style="font-size:11px;color:var(--text-3);margin-bottom:5px">${esc(timeStr)}</div>
           <div class="tt-row"><span>Context Fill</span><strong>${fmtTokens(p.context_tokens)} (${p.pct.toFixed(1)}%)</strong></div>
           <div class="tt-row"><span>Cache Read</span><strong>${fmtTokens(p.cache_read_tokens)}</strong></div>
+          <div class="tt-row"><span>Cache Write</span><strong>${fmtTokens(p.cache_write_tokens || 0)}</strong></div>
           <div class="tt-row"><span>New Input</span><strong>${fmtTokens(p.input_tokens)}</strong></div>
           <div class="tt-row"><span>Output</span><strong>${fmtTokens(p.output_tokens)}</strong></div>
           <div class="tt-row"><span>Model</span><strong>${esc(p.model)}</strong></div>
@@ -1392,14 +1404,22 @@ tr:last-child td { border-bottom: none; }
     const compBar = (win) => {
       const tot = Math.max(1, win.tokens_used);
       const cPct = (win.cache_read_tokens / tot * 100).toFixed(1);
+      const cwPct = ((win.cache_write_tokens || 0) / tot * 100).toFixed(1);
       const iPct = (win.input_tokens / tot * 100).toFixed(1);
       const oPct = (win.output_tokens / tot * 100).toFixed(1);
       return `
         <div class="bar-track lg">
           <div class="bar-seg" style="width:${cPct}%;background:#22d3ee" title="Cache Read"></div>
+          <div class="bar-seg" style="width:${cwPct}%;background:#a855f7" title="Cache Write"></div>
           <div class="bar-seg" style="width:${iPct}%;background:#6366f1" title="Input"></div>
           <div class="bar-seg" style="width:${oPct}%;background:#f59e0b" title="Output"></div>
         </div>`;
+    };
+
+    const splitMeta = (win) => {
+      const cw = win.cache_write_tokens || 0;
+      const cwStr = cw > 0 ? ` · CW ${fmtTokens(cw)}` : "";
+      return `CR ${fmtTokens(win.cache_read_tokens)}${cwStr} · In ${fmtTokens(win.input_tokens)} · Out ${fmtTokens(win.output_tokens)}`;
     };
 
     $("windowMeters").innerHTML = `
@@ -1410,7 +1430,7 @@ tr:last-child td { border-bottom: none; }
         </div>
         ${compBar(fh)}
         <div class="quota-meta mono">
-          <span>Cache ${fmtTokens(fh.cache_read_tokens)} · In ${fmtTokens(fh.input_tokens)} · Out ${fmtTokens(fh.output_tokens)}</span>
+          <span>${splitMeta(fh)}</span>
           <span>${fh.oldest_drops_in_seconds > 0 ? "Oldest ages out in " + fmtDur(fh.oldest_drops_in_seconds) : "Window clear"}</span>
         </div>
         <div class="quota-meta" style="margin-top:4px;color:var(--text-3)">
@@ -1426,7 +1446,7 @@ tr:last-child td { border-bottom: none; }
         </div>
         ${compBar(wk)}
         <div class="quota-meta mono">
-          <span>Cache ${fmtTokens(wk.cache_read_tokens)} · In ${fmtTokens(wk.input_tokens)} · Out ${fmtTokens(wk.output_tokens)}</span>
+          <span>${splitMeta(wk)}</span>
           <span>${wk.oldest_drops_in_seconds > 0 ? "Oldest ages out in " + fmtDur(wk.oldest_drops_in_seconds) : "Window clear"}</span>
         </div>
         <div class="quota-meta" style="margin-top:4px;color:var(--text-3)">
@@ -1503,15 +1523,17 @@ tr:last-child td { border-bottom: none; }
       const total = isCost ? m.total_cost : m.total_tokens;
       const widthPct = Math.max(2, (total / maxVal) * 100);
       const cachePart = isCost ? m.cache_read_cost : m.cache_read_tokens;
+      const cwPart = isCost ? (m.cache_write_cost || 0) : (m.cache_write_tokens || 0);
       const inpPart = isCost ? m.input_cost : m.input_tokens;
       const outPart = isCost ? m.output_cost : m.output_tokens;
-      const denom = Math.max(0.00001, cachePart + inpPart + outPart);
+      const denom = Math.max(0.00001, cachePart + cwPart + inpPart + outPart);
       return `
         <div class="model-bar-row">
           <div class="model-bar-name" title="${esc(m.id)}">${esc(m.label)}</div>
           <div class="bar-track lg">
             <div style="display:flex;width:${widthPct.toFixed(1)}%;height:100%;border-radius:999px;overflow:hidden;">
               <div class="bar-seg" style="width:${(cachePart / denom * 100).toFixed(1)}%;background:#22d3ee"></div>
+              <div class="bar-seg" style="width:${(cwPart / denom * 100).toFixed(1)}%;background:#a855f7"></div>
               <div class="bar-seg" style="width:${(inpPart / denom * 100).toFixed(1)}%;background:#6366f1"></div>
               <div class="bar-seg" style="width:${(outPart / denom * 100).toFixed(1)}%;background:#f59e0b"></div>
             </div>
@@ -1534,6 +1556,7 @@ tr:last-child td { border-bottom: none; }
           <td class="right mono">${m.steps.toLocaleString()}</td>
           <td class="right mono">${fmtTokens(m.input_tokens)}</td>
           <td class="right mono" style="color:var(--cyan)">${fmtTokens(m.cache_read_tokens)}</td>
+          <td class="right mono" style="color:var(--violet)">${fmtTokens(m.cache_write_tokens || 0)}</td>
           <td class="right mono" style="color:var(--amber)">${fmtTokens(m.output_tokens)}</td>
           <td class="right mono">${m.cache_hit_rate.toFixed(1)}%</td>
           <td class="right mono"><strong>${m.priced ? fmtUsd(m.total_cost) : "Unpriced"}</strong></td>
@@ -1584,12 +1607,17 @@ tr:last-child td { border-bottom: none; }
         bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" rx="3" fill="var(--indigo)" opacity="0.9"/>`;
       } else {
         const hCache = (r.cache_read_tokens / maxV) * plotH;
+        const hCacheWrite = ((r.cache_write_tokens || 0) / maxV) * plotH;
         const hIn = (r.input_tokens / maxV) * plotH;
         const hOut = (r.output_tokens / maxV) * plotH;
         let yCursor = padT + plotH;
         if (hCache > 0.3) {
           yCursor -= hCache;
           bars += `<rect x="${x.toFixed(1)}" y="${yCursor.toFixed(1)}" width="${barW.toFixed(1)}" height="${hCache.toFixed(1)}" fill="#22d3ee"/>`;
+        }
+        if (hCacheWrite > 0.3) {
+          yCursor -= hCacheWrite;
+          bars += `<rect x="${x.toFixed(1)}" y="${yCursor.toFixed(1)}" width="${barW.toFixed(1)}" height="${hCacheWrite.toFixed(1)}" fill="#a855f7"/>`;
         }
         if (hIn > 0.3) {
           yCursor -= hIn;
@@ -1615,6 +1643,7 @@ tr:last-child td { border-bottom: none; }
           <div class="tt-row"><span>API Cost</span><strong>${fmtUsd(r.cost)}</strong></div>
           <div class="tt-row"><span>Total Tokens</span><strong>${fmtTokens(r.total_tokens)}</strong></div>
           <div class="tt-row"><span>Cache Read</span><strong>${fmtTokens(r.cache_read_tokens)}</strong></div>
+          <div class="tt-row"><span>Cache Write</span><strong>${fmtTokens(r.cache_write_tokens || 0)}</strong></div>
           <div class="tt-row"><span>Input</span><strong>${fmtTokens(r.input_tokens)}</strong></div>
           <div class="tt-row"><span>Output</span><strong>${fmtTokens(r.output_tokens)}</strong></div>
           <div class="tt-row"><span>Steps</span><strong>${r.steps}</strong></div>

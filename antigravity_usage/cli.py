@@ -96,11 +96,13 @@ def print_terminal_status(data: dict) -> None:
         )
 
     if data["models"]:
+        has_cw = any(m.get("cache_write_tokens", 0) > 0 for m in data["models"])
         print("\nTop Models:")
         for m in data["models"][:6]:
+            cw_part = f"  CW:{_fmt_tokens(m['cache_write_tokens']):>7}" if has_cw else ""
             print(
                 f"  {m['label']:<24} {_fmt_tokens(m['total_tokens']):>9}   "
-                f"In:{_fmt_tokens(m['input_tokens']):>7}  Cache:{_fmt_tokens(m['cache_read_tokens']):>8}  "
+                f"In:{_fmt_tokens(m['input_tokens']):>7}  CR:{_fmt_tokens(m['cache_read_tokens']):>8}{cw_part}  "
                 f"Out:{_fmt_tokens(m['output_tokens']):>7}   ${m['total_cost']:>7.2f}"
             )
     print()

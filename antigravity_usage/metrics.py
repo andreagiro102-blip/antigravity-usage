@@ -67,6 +67,7 @@ def compute_dashboard_data(
 
     five_h_input = 0
     five_h_cache = 0
+    five_h_cache_write = 0
     five_h_output = 0
     five_h_tokens = 0
     five_h_steps = 0
@@ -78,6 +79,7 @@ def compute_dashboard_data(
 
     weekly_input = 0
     weekly_cache = 0
+    weekly_cache_write = 0
     weekly_output = 0
     weekly_tokens = 0
     weekly_steps = 0
@@ -85,11 +87,12 @@ def compute_dashboard_data(
     oldest_weekly_ts: datetime | None = None
 
     for conv, st in all_steps:
-        tot_tok = st.input_tokens + st.cache_read_tokens + st.output_tokens
+        tot_tok = st.input_tokens + st.cache_read_tokens + st.cache_write_tokens + st.output_tokens
 
         if st.timestamp >= five_h_cutoff:
             five_h_input += st.input_tokens
             five_h_cache += st.cache_read_tokens
+            five_h_cache_write += st.cache_write_tokens
             five_h_output += st.output_tokens
             five_h_tokens += tot_tok
             five_h_steps += 1
@@ -105,6 +108,7 @@ def compute_dashboard_data(
         if st.timestamp >= weekly_cutoff:
             weekly_input += st.input_tokens
             weekly_cache += st.cache_read_tokens
+            weekly_cache_write += st.cache_write_tokens
             weekly_output += st.output_tokens
             weekly_tokens += tot_tok
             weekly_steps += 1
@@ -142,13 +146,14 @@ def compute_dashboard_data(
     # --- 2. Range-Filtered Totals, Token Types, Models, Timeline, Workspaces ---
     tot_input = 0
     tot_cache = 0
+    tot_cache_write = 0
     tot_output = 0
     tot_input_cost = 0.0
     tot_cache_cost = 0.0
+    tot_cache_write_cost = 0.0
     tot_output_cost = 0.0
     tot_cost = 0.0
     tot_uncached_equiv = 0.0
-    tot_cache_savings = 0.0
     range_steps = 0
     unpriced_models: set[str] = set()
     active_conv_ids: set[str] = set()
@@ -169,6 +174,7 @@ def compute_dashboard_data(
                 "label": bdt.strftime("%H:00"),
                 "input_tokens": 0,
                 "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
                 "cost": 0.0,
@@ -183,6 +189,7 @@ def compute_dashboard_data(
                 "label": bdt.strftime("%H:00"),
                 "input_tokens": 0,
                 "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
                 "cost": 0.0,
@@ -198,6 +205,7 @@ def compute_dashboard_data(
                 "label": bdt.strftime("%b %d"),
                 "input_tokens": 0,
                 "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
                 "cost": 0.0,
@@ -210,19 +218,29 @@ def compute_dashboard_data(
         range_steps += 1
         active_conv_ids.add(conv.conversation_id)
 
-        cb = calculate_cost(st.model, st.input_tokens, st.cache_read_tokens, st.output_tokens, catalog)
+        cb = calculate_cost(
+            st.model,
+            st.input_tokens,
+            st.cache_read_tokens,
+            st.output_tokens,
+            catalog,
+            cache_write_tokens=st.cache_write_tokens,
+        )
         if not cb.priced and st.model != "unknown":
             unpriced_models.add(st.model)
 
         tot_input += st.input_tokens
         tot_cache += st.cache_read_tokens
+        tot_cache_write += st.cache_write_tokens
         tot_output += st.output_tokens
         tot_input_cost += cb.input_cost
         tot_cache_cost += cb.cache_read_cost
+        tot_cache_write_cost += cb.cache_write_cost
         tot_output_cost += cb.output_cost
         tot_cost += cb.total_cost
         tot_uncached_equiv += cb.uncached_equivalent_cost
-        tot_cache_savings += cb.cache_savings
+
+        step_total_tokens = st.input_tokens + st.cache_read_tokens + st.cache_write_tokens + st.output_tokens
 
         # Per-model
         m = st.model
@@ -236,12 +254,15 @@ def compute_dashboard_data(
                 "steps": 0,
                 "input_tokens": 0,
                 "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
                 "input_cost": 0.0,
                 "cache_read_cost": 0.0,
+                "cache_write_cost": 0.0,
                 "output_cost": 0.0,
                 "total_cost": 0.0,
+                "_uncached_equiv": 0.0,
                 "cache_savings": 0.0,
                 "priced": cb.priced,
             }
@@ -249,13 +270,15 @@ def compute_dashboard_data(
         ma["steps"] += 1
         ma["input_tokens"] += st.input_tokens
         ma["cache_read_tokens"] += st.cache_read_tokens
+        ma["cache_write_tokens"] += st.cache_write_tokens
         ma["output_tokens"] += st.output_tokens
-        ma["total_tokens"] += st.input_tokens + st.cache_read_tokens + st.output_tokens
+        ma["total_tokens"] += step_total_tokens
         ma["input_cost"] += cb.input_cost
         ma["cache_read_cost"] += cb.cache_read_cost
+        ma["cache_write_cost"] += cb.cache_write_cost
         ma["output_cost"] += cb.output_cost
         ma["total_cost"] += cb.total_cost
-        ma["cache_savings"] += cb.cache_savings
+        ma["_uncached_equiv"] += cb.uncached_equivalent_cost
 
         # Per-workspace (keep distinct names during aggregation, anonymize after ranking)
         ws_name = conv.workspace
@@ -266,6 +289,7 @@ def compute_dashboard_data(
                 "steps": 0,
                 "input_tokens": 0,
                 "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
                 "cost": 0.0,
@@ -275,8 +299,9 @@ def compute_dashboard_data(
         wa["steps"] += 1
         wa["input_tokens"] += st.input_tokens
         wa["cache_read_tokens"] += st.cache_read_tokens
+        wa["cache_write_tokens"] += st.cache_write_tokens
         wa["output_tokens"] += st.output_tokens
-        wa["total_tokens"] += st.input_tokens + st.cache_read_tokens + st.output_tokens
+        wa["total_tokens"] += step_total_tokens
         wa["cost"] += cb.total_cost
 
         # Timeline bucket
@@ -293,6 +318,7 @@ def compute_dashboard_data(
                 "label": blabel,
                 "input_tokens": 0,
                 "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
                 "cost": 0.0,
@@ -301,8 +327,9 @@ def compute_dashboard_data(
         tb = timeline_buckets[bkey]
         tb["input_tokens"] += st.input_tokens
         tb["cache_read_tokens"] += st.cache_read_tokens
+        tb["cache_write_tokens"] += st.cache_write_tokens
         tb["output_tokens"] += st.output_tokens
-        tb["total_tokens"] += st.input_tokens + st.cache_read_tokens + st.output_tokens
+        tb["total_tokens"] += step_total_tokens
         tb["cost"] += cb.total_cost
         tb["steps"] += 1
 
@@ -314,8 +341,9 @@ def compute_dashboard_data(
         elif conv.conversation_id in active_conv_ids:
             range_prompts += conv.prompt_count
 
-    tot_tokens = tot_input + tot_cache + tot_output
-    tot_prompt_tokens = tot_input + tot_cache
+    tot_cache_savings = max(0.0, tot_uncached_equiv - tot_cost)
+    tot_tokens = tot_input + tot_cache + tot_cache_write + tot_output
+    tot_prompt_tokens = tot_input + tot_cache + tot_cache_write
     cache_hit_rate = (tot_cache / tot_prompt_tokens * 100.0) if tot_prompt_tokens > 0 else 0.0
 
     # Token type breakdown
@@ -333,6 +361,7 @@ def compute_dashboard_data(
 
     token_types = [
         _type_row("cache_read", "Cache Read", tot_cache, tot_cache_cost, "#22d3ee"),
+        _type_row("cache_write", "Cache Write", tot_cache_write, tot_cache_write_cost, "#a855f7"),
         _type_row("input", "Input (Uncached)", tot_input, tot_input_cost, "#6366f1"),
         _type_row("output", "Output", tot_output, tot_output_cost, "#f59e0b"),
     ]
@@ -340,27 +369,30 @@ def compute_dashboard_data(
     # Finalize models list sorted by total_cost desc then total_tokens desc
     models_list = []
     for ma in model_agg.values():
-        p_tok = ma["input_tokens"] + ma["cache_read_tokens"]
+        p_tok = ma["input_tokens"] + ma["cache_read_tokens"] + ma["cache_write_tokens"]
+        uncached_eq = ma.pop("_uncached_equiv")
         ma["cache_hit_rate"] = round((ma["cache_read_tokens"] / p_tok * 100.0) if p_tok > 0 else 0.0, 1)
         ma["cost_share"] = round((ma["total_cost"] / tot_cost * 100.0) if tot_cost > 0 else 0.0, 2)
         ma["token_share"] = round((ma["total_tokens"] / tot_tokens * 100.0) if tot_tokens > 0 else 0.0, 2)
+        ma["cache_savings"] = round(max(0.0, uncached_eq - ma["total_cost"]), 4)
         ma["input_cost"] = round(ma["input_cost"], 4)
         ma["cache_read_cost"] = round(ma["cache_read_cost"], 4)
+        ma["cache_write_cost"] = round(ma["cache_write_cost"], 4)
         ma["output_cost"] = round(ma["output_cost"], 4)
         ma["total_cost"] = round(ma["total_cost"], 4)
-        ma["cache_savings"] = round(ma["cache_savings"], 4)
         models_list.append(ma)
     models_list.sort(key=lambda m: (m["total_cost"], m["total_tokens"]), reverse=True)
 
     # Finalize workspaces list (consistent Project 1, 2... aliases when hide_projects is set)
     workspaces_list = []
     for wa in ws_agg.values():
-        p_tok = wa["input_tokens"] + wa["cache_read_tokens"]
+        p_tok = wa["input_tokens"] + wa["cache_read_tokens"] + wa["cache_write_tokens"]
         workspaces_list.append(
             {
                 "name": wa["name"],
                 "sessions": len(wa["sessions"]),
                 "steps": wa["steps"],
+                "cache_write_tokens": wa["cache_write_tokens"],
                 "total_tokens": wa["total_tokens"],
                 "cost": round(wa["cost"], 4),
                 "cost_share": round((wa["cost"] / tot_cost * 100.0) if tot_cost > 0 else 0.0, 1),
@@ -399,12 +431,21 @@ def compute_dashboard_data(
 
         c_inp = sum(s.input_tokens for s in conv.steps)
         c_cache = sum(s.cache_read_tokens for s in conv.steps)
+        c_cw = sum(s.cache_write_tokens for s in conv.steps)
         c_out = sum(s.output_tokens for s in conv.steps)
         c_cost = sum(
-            calculate_cost(s.model, s.input_tokens, s.cache_read_tokens, s.output_tokens, catalog).total_cost
+            calculate_cost(
+                s.model,
+                s.input_tokens,
+                s.cache_read_tokens,
+                s.output_tokens,
+                catalog,
+                cache_write_tokens=s.cache_write_tokens,
+            ).total_cost
             for s in conv.steps
         )
-        c_hit = round((c_cache / (c_inp + c_cache) * 100.0) if (c_inp + c_cache) > 0 else 0.0, 1)
+        c_prompt = c_inp + c_cache + c_cw
+        c_hit = round((c_cache / c_prompt * 100.0) if c_prompt > 0 else 0.0, 1)
 
         # Downsample series only if > 180 points, always preserving checkpoints & endpoints
         raw_series = conv.steps
@@ -426,6 +467,7 @@ def compute_dashboard_data(
                 "context_tokens": s.context_tokens,
                 "input_tokens": s.input_tokens,
                 "cache_read_tokens": s.cache_read_tokens,
+                "cache_write_tokens": s.cache_write_tokens,
                 "output_tokens": s.output_tokens,
                 "is_checkpoint": s.is_checkpoint,
                 "pct": round(min(100.0, (s.context_tokens / ctx_limit * 100.0) if ctx_limit > 0 else 0.0), 2),
@@ -474,8 +516,9 @@ def compute_dashboard_data(
                 "prompts": conv.prompt_count,
                 "input_tokens": c_inp,
                 "cache_read_tokens": c_cache,
+                "cache_write_tokens": c_cw,
                 "output_tokens": c_out,
-                "total_tokens": c_inp + c_cache + c_out,
+                "total_tokens": c_inp + c_cache + c_cw + c_out,
                 "cache_hit_rate": c_hit,
                 "cost": round(c_cost, 4),
                 "last_activity": _iso(last_ts),
@@ -504,10 +547,12 @@ def compute_dashboard_data(
             "total_tokens": tot_tokens,
             "input_tokens": tot_input,
             "cache_read_tokens": tot_cache,
+            "cache_write_tokens": tot_cache_write,
             "output_tokens": tot_output,
             "total_cost": round(tot_cost, 4),
             "input_cost": round(tot_input_cost, 4),
             "cache_read_cost": round(tot_cache_cost, 4),
+            "cache_write_cost": round(tot_cache_write_cost, 4),
             "output_cost": round(tot_output_cost, 4),
             "uncached_equivalent_cost": round(tot_uncached_equiv, 4),
             "cache_savings": round(tot_cache_savings, 4),
@@ -519,6 +564,7 @@ def compute_dashboard_data(
                 "tokens_used": five_h_tokens,
                 "input_tokens": five_h_input,
                 "cache_read_tokens": five_h_cache,
+                "cache_write_tokens": five_h_cache_write,
                 "output_tokens": five_h_output,
                 "steps": five_h_steps,
                 "sessions": len(five_h_sessions),
@@ -529,6 +575,7 @@ def compute_dashboard_data(
                 "tokens_used": weekly_tokens,
                 "input_tokens": weekly_input,
                 "cache_read_tokens": weekly_cache,
+                "cache_write_tokens": weekly_cache_write,
                 "output_tokens": weekly_output,
                 "steps": weekly_steps,
                 "sessions": len(weekly_sessions),

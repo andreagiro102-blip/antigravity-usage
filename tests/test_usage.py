@@ -27,11 +27,33 @@ from antigravity_usage.server import DashboardState, create_server
 
 class TestPricing(unittest.TestCase):
     def test_normalize_effort_and_date_suffixes(self) -> None:
+        self.assertEqual(normalize_model("gemini-helium-medium"), "gemini-helium")
+        self.assertEqual(normalize_model("gemini-helium-xhigh"), "gemini-helium")
+        self.assertEqual(normalize_model("gemini-4-helium-high"), "gemini-4-helium")
         self.assertEqual(normalize_model("gemini-4-neon-high"), "gemini-4-neon")
         self.assertEqual(normalize_model("gemini-4-hydrogen-xhigh"), "gemini-4-hydrogen")
+        self.assertEqual(normalize_model("gemini-4-hydrogen-tiered-high"), "gemini-4-hydrogen-tiered")
+        self.assertEqual(normalize_model("gemini-4-hydrogen-tiered-xhigh"), "gemini-4-hydrogen-tiered")
         self.assertEqual(normalize_model("claude-opus-5-5-medium"), "claude-opus-5-5")
         self.assertEqual(normalize_model("claude-sonnet-4-5-20250929"), "claude-sonnet-4-5")
         self.assertEqual(normalize_model("unknown-future-model-99"), "unknown-future-model-99")
+
+    def test_gemini_helium_pricing(self) -> None:
+        # gemini-helium: $1.50/M in, $0.075/M cache read, $1.50/M cache write (1.0x), $7.50/M out, 1M context
+        cb = calculate_cost("gemini-helium-medium", 100_000, 800_000, 20_000, cache_write_tokens=100_000)
+        self.assertTrue(cb.priced)
+        self.assertAlmostEqual(cb.input_cost, 0.15, places=6)
+        self.assertAlmostEqual(cb.cache_read_cost, 0.06, places=6)
+        self.assertAlmostEqual(cb.cache_write_cost, 0.15, places=6)
+        self.assertAlmostEqual(cb.output_cost, 0.15, places=6)
+        self.assertAlmostEqual(cb.total_cost, 0.51, places=6)
+        # Uncached: 1M * $1.50 + 20k * $7.50 = $1.65 -> savings = $1.14
+        self.assertAlmostEqual(cb.cache_savings, 1.14, places=6)
+        self.assertEqual(context_limit_for_model("gemini-helium-medium"), 1_000_000)
+
+        cb_tiered = calculate_cost("gemini-4-hydrogen-tiered-high", 100_000, 0, 10_000)
+        self.assertTrue(cb_tiered.priced)
+        self.assertAlmostEqual(cb_tiered.total_cost, 0.125 + 0.10, places=6)
 
     def test_cost_and_cache_savings(self) -> None:
         # gemini-4-neon (2026-12 unified): $2.50/M in, $0.25/M cache, $15.00/M out
@@ -68,6 +90,45 @@ class TestPricing(unittest.TestCase):
             self.assertTrue(cb.priced)
             self.assertAlmostEqual(cb.total_cost, 3.0, places=6)
             self.assertEqual(context_limit_for_model("my-custom-model", specs), 512_000)
+
+    def test_cache_write_pricing_per_family(self) -> None:
+        # Gemini implicit caching: 1.0x input ($2.50/M for gemini-4-neon)
+        cb_gem = calculate_cost("gemini-4-neon-high", 100_000, 800_000, 10_000, cache_write_tokens=100_000)
+        self.assertTrue(cb_gem.priced)
+        self.assertAlmostEqual(cb_gem.cache_write_cost, 0.25, places=6)
+        self.assertAlmostEqual(cb_gem.total_cost, 0.25 + 0.20 + 0.25 + 0.15, places=6)
+        # Uncached: 1M * 2.50 + 10k * 15.00 = 2.65 -> savings = 1.80
+        self.assertAlmostEqual(cb_gem.cache_savings, 1.80, places=6)
+
+        # Claude 5m TTL cache creation: 1.25x input ($3.75/M for claude-sonnet-4-6)
+        cb_cl = calculate_cost("claude-sonnet-4-6", 0, 800_000, 0, cache_write_tokens=200_000)
+        self.assertTrue(cb_cl.priced)
+        self.assertAlmostEqual(cb_cl.cache_write_cost, 0.75, places=6)
+        self.assertAlmostEqual(cb_cl.cache_read_cost, 0.24, places=6)
+        self.assertAlmostEqual(cb_cl.total_cost, 0.99, places=6)
+        # Uncached: 1M * $3.00 = $3.00 -> net savings = $2.01
+        self.assertAlmostEqual(cb_cl.cache_savings, 2.01, places=6)
+
+    def test_custom_cache_write_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "prices.json"
+            p.write_text(
+                json.dumps(
+                    {
+                        "my-claude-custom": {
+                            "input": 4.0,
+                            "cache_read": 0.4,
+                            "cache_write": 8.0,
+                            "output": 20.0,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            specs = load_custom_prices(p)
+            cb = calculate_cost("my-claude-custom", 0, 0, 0, specs, cache_write_tokens=500_000)
+            self.assertAlmostEqual(cb.cache_write_cost, 4.0, places=6)
+            self.assertAlmostEqual(cb.total_cost, 4.0, places=6)
 
 
 class TestScannerAndMetrics(unittest.TestCase):
@@ -174,10 +235,12 @@ class TestScannerAndMetrics(unittest.TestCase):
             cfg = DashboardConfig()
             data = compute_dashboard_data(scan, cfg, range_key="5h", now=now)
 
-            # Totals: input=85k, cache=110k, output=5k -> total=200k
+            # Totals: input=85k, cache_read=110k, cache_write=0 (never estimated), output=5k -> total=200k
             s = data["summary"]
             self.assertEqual(s["input_tokens"], 85_000)
             self.assertEqual(s["cache_read_tokens"], 110_000)
+            self.assertEqual(s["cache_write_tokens"], 0)
+            self.assertEqual(s["cache_write_cost"], 0.0)
             self.assertEqual(s["output_tokens"], 5_000)
             self.assertEqual(s["total_tokens"], 200_000)
             self.assertGreater(s["total_cost"], 0.0)
@@ -210,9 +273,57 @@ class TestScannerAndMetrics(unittest.TestCase):
             self.assertEqual(wk["sessions"], 1)
 
             # Token types & models
-            self.assertEqual(len(data["token_types"]), 3)
+            self.assertEqual(len(data["token_types"]), 4)
+            self.assertEqual([t["type"] for t in data["token_types"]], ["cache_read", "cache_write", "input", "output"])
             self.assertEqual(len(data["models"]), 1)
             self.assertEqual(data["models"][0]["id"], "gemini-4-neon")
+
+    def test_explicit_cache_write_logged(self) -> None:
+        now = datetime(2026, 11, 26, 18, 0, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs_dir = root / "brain" / "conv-cw" / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            t1 = (now - timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+            t2 = (now - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+            records = [
+                {
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": t1,
+                    "model": "claude-sonnet-4-6",
+                    "input_tokens": 10_000,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 200_000,
+                    "output_tokens": 1_000,
+                },
+                {
+                    "step_index": 2,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": t2,
+                    "model": "claude-sonnet-4-6",
+                    "input_tokens": 5_000,
+                    "cache_read_tokens": 200_000,
+                    "cache_creation_input_tokens": 50_000,
+                    "output_tokens": 1_000,
+                },
+            ]
+            (logs_dir / "transcript.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+            )
+            data = compute_dashboard_data(AntigravityScanner(root).scan(), DashboardConfig(), range_key="5h", now=now)
+            s = data["summary"]
+            self.assertEqual(s["cache_write_tokens"], 250_000)
+            self.assertEqual(s["total_tokens"], 15_000 + 200_000 + 250_000 + 2_000)
+            # Claude sonnet 4.6: in=$3/M, cr=$0.30/M, cw=$3.75/M, out=$15/M
+            self.assertAlmostEqual(s["cache_write_cost"], 0.9375, places=4)
+            # Net savings = uncached_equiv - total_cost = 200k*(3-0.3)/1M - 250k*(3.75-3)/1M = 0.54 - 0.1875 = 0.3525
+            self.assertAlmostEqual(s["cache_savings"], 0.3525, places=4)
+            self.assertEqual(data["windows"]["five_hour"]["cache_write_tokens"], 250_000)
+            # Active context of step 2: 5k + 200k + 50k = 255k
+            self.assertEqual(data["active_context"]["current_context"], 255_000)
 
     def test_live_server_and_snapshot_cli(self) -> None:
         now = datetime.now(timezone.utc)

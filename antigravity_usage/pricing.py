@@ -1,6 +1,9 @@
 """API list pricing and context window limits for models used in Antigravity.
 
-All rates are USD per 1,000,000 tokens: (input, cache_read, output).
+All rates are USD per 1,000,000 tokens: input, cache_read, cache_write, output.
+Default cache write rates follow real provider billing:
+- Claude models: 1.25x input (Anthropic 5-minute TTL cache creation)
+- Gemini models: 1.0x input (implicit prompt caching has no write surcharge)
 Context limits are in tokens.
 """
 
@@ -10,6 +13,16 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+CACHE_WRITE_MULT_BY_FAMILY: dict[str, float] = {
+    "claude": 1.25,
+    "gemini": 1.0,
+}
+
+
+def cache_write_multiplier(family: str) -> float:
+    """Return realistic default cache-write multiplier relative to input price."""
+    return CACHE_WRITE_MULT_BY_FAMILY.get(family, 1.0)
 
 
 @dataclass(frozen=True)
@@ -21,15 +34,29 @@ class ModelSpec:
     cache_read_per_m: float
     output_per_m: float
     context_limit: int
+    cache_write_per_m: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.cache_write_per_m is None:
+            object.__setattr__(
+                self,
+                "cache_write_per_m",
+                round(self.input_per_m * cache_write_multiplier(self.family), 6),
+            )
 
 
 # Public/reference API list rates (USD per 1M tokens) and context window sizes.
 # Effort suffixes (-minimal, -low, -medium, -high, -xhigh) and trailing date stamps
 # are normalized before lookup.
 MODEL_SPECS: dict[str, ModelSpec] = {
-    # Gemini 4 family (Antigravity 2026-12, aligned with antigravity-wrapped)
+    # Gemini Helium & 4 family (Antigravity 2026-12, aligned with antigravity-wrapped)
+    "gemini-helium": ModelSpec("gemini-helium", "Gemini Helium", "gemini", 1.50, 0.075, 7.50, 1_000_000),
+    "gemini-4-helium": ModelSpec("gemini-4-helium", "Gemini Helium", "gemini", 1.50, 0.075, 7.50, 1_000_000),
     "gemini-4-neon": ModelSpec("gemini-4-neon", "Gemini 4 Neon", "gemini", 2.50, 0.25, 15.00, 1_000_000),
     "gemini-4-hydrogen": ModelSpec("gemini-4-hydrogen", "Gemini 4 Hydrogen", "gemini", 1.25, 0.125, 10.00, 1_000_000),
+    "gemini-4-hydrogen-tiered": ModelSpec(
+        "gemini-4-hydrogen-tiered", "Gemini 4 Hydrogen Tiered", "gemini", 1.25, 0.125, 10.00, 1_000_000
+    ),
     "gemini-4-carbon": ModelSpec("gemini-4-carbon", "Gemini 4 Carbon", "gemini", 0.50, 0.05, 3.00, 1_000_000),
     "gemini-4-argon": ModelSpec("gemini-4-argon", "Gemini 4 Argon", "gemini", 0.30, 0.03, 2.50, 1_000_000),
     "gemini-4-pro": ModelSpec("gemini-4-pro", "Gemini 4 Pro", "gemini", 2.50, 0.25, 15.00, 1_000_000),
@@ -99,7 +126,7 @@ def load_custom_prices(path: str | Path | None) -> dict[str, ModelSpec]:
 
     Format:
       {
-        "gemini-4-neon": {"input": 1.25, "cache_read": 0.125, "output": 10.0, "context_limit": 1000000}
+        "gemini-4-neon": {"input": 1.25, "cache_read": 0.125, "cache_write": 1.25, "output": 10.0, "context_limit": 1000000}
       }
     """
     specs = dict(MODEL_SPECS)
@@ -117,8 +144,14 @@ def load_custom_prices(path: str | Path | None) -> dict[str, ModelSpec]:
             "family",
             existing.family if existing else ("claude" if "claude" in key else "gemini" if "gemini" in key else "other"),
         )
+        if "cache_write" in cfg:
+            cache_write = float(cfg["cache_write"])
+        elif existing is not None and "input" not in cfg and "family" not in cfg:
+            cache_write = existing.cache_write_per_m
+        else:
+            cache_write = round(inp * cache_write_multiplier(family), 6)
         label = cfg.get("label", existing.label if existing else prettify_model_name(key))
-        specs[key] = ModelSpec(key, label, family, inp, cache, out, ctx)
+        specs[key] = ModelSpec(key, label, family, inp, cache, out, ctx, cache_write)
     return specs
 
 
@@ -156,6 +189,7 @@ class CostBreakdown:
     uncached_equivalent_cost: float
     cache_savings: float
     priced: bool
+    cache_write_cost: float = 0.0
 
 
 def calculate_cost(
@@ -164,27 +198,31 @@ def calculate_cost(
     cache_read_tokens: int,
     output_tokens: int,
     specs: dict[str, ModelSpec] | None = None,
+    cache_write_tokens: int = 0,
 ) -> CostBreakdown:
     spec = get_model_spec(raw_model, specs)
     if spec is None:
-        return CostBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, False)
+        return CostBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, False, 0.0)
 
     input_per_m = spec.input_per_m
     cache_read_per_m = spec.cache_read_per_m
     output_per_m = spec.output_per_m
+    cw_rate = spec.cache_write_per_m if spec.cache_write_per_m is not None else spec.input_per_m
 
     # Apply long-context tier when using built-in rates (never clobber user overrides)
     if spec.canonical in LONG_CONTEXT_RATES and spec == MODEL_SPECS.get(spec.canonical):
         limit, (lc_in, lc_cache, lc_out) = LONG_CONTEXT_RATES[spec.canonical]
-        if (input_tokens + cache_read_tokens) > limit:
+        if (input_tokens + cache_read_tokens + cache_write_tokens) > limit:
             input_per_m, cache_read_per_m, output_per_m = lc_in, lc_cache, lc_out
+            cw_rate = round(lc_in * cache_write_multiplier(spec.family), 6)
 
     inp_c = (input_tokens / 1_000_000.0) * input_per_m
     cache_c = (cache_read_tokens / 1_000_000.0) * cache_read_per_m
+    cw_c = (cache_write_tokens / 1_000_000.0) * cw_rate
     out_c = (output_tokens / 1_000_000.0) * output_per_m
-    total_c = inp_c + cache_c + out_c
+    total_c = inp_c + cache_c + cw_c + out_c
 
-    # What this step would have cost without prompt caching (cache_read billed at full input rate)
-    uncached_equiv = ((input_tokens + cache_read_tokens) / 1_000_000.0) * input_per_m + out_c
+    # What this step would have cost without prompt caching (all prompt tokens billed at full input rate)
+    uncached_equiv = ((input_tokens + cache_read_tokens + cache_write_tokens) / 1_000_000.0) * input_per_m + out_c
     savings = max(0.0, uncached_equiv - total_c)
-    return CostBreakdown(inp_c, cache_c, out_c, total_c, uncached_equiv, savings, True)
+    return CostBreakdown(inp_c, cache_c, out_c, total_c, uncached_equiv, savings, True, cw_c)
