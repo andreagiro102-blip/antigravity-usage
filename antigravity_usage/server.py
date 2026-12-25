@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
+import socket
 import threading
 import urllib.parse
+from collections.abc import Iterable
 from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -76,12 +79,39 @@ class DashboardState:
             return asdict(cfg)
 
 
+def host_name(value: str) -> str:
+    """Return the lowercase name in a Host header or --allow-host value, without its port ("" if invalid)."""
+    try:
+        parsed = urllib.parse.urlsplit("//" + value.strip())
+        parsed.port  # raises ValueError when the port is not a number
+    except ValueError:
+        return ""
+    if parsed.path or parsed.query or parsed.fragment or "@" in parsed.netloc:
+        return ""
+    return (parsed.hostname or "").rstrip(".")
+
+
+def _is_ip_address(name: str) -> bool:
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
 def create_server(
     host: str,
     port: int,
     state: DashboardState,
     default_range: str = "7d",
+    allowed_hosts: Iterable[str] = (),
 ) -> ThreadingHTTPServer:
+    # A website can point its own domain at 127.0.0.1 (DNS rebinding) and then read this server as
+    # if it were its own. The browser still sends that domain as Host, so only known names get an
+    # answer. IP addresses are safe to accept: they involve no DNS lookup to tamper with.
+    machine = socket.gethostname()
+    known_hosts = {host_name(h) for h in ("localhost", host, machine, f"{machine}.local", *allowed_hosts)} - {""}
+
     html_bytes = render_dashboard_html(
         initial_data=None,
         default_range=default_range,
@@ -104,7 +134,24 @@ def create_server(
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self._send_bytes(status, raw, "application/json; charset=utf-8")
 
+        def _refuse_unknown_host(self) -> bool:
+            """Send a 403 and return True if the request used a name this server does not know."""
+            header = self.headers.get("Host")
+            if header is None:  # Browsers always send it; some simple scripts do not.
+                return False
+            name = host_name(header)
+            if name in known_hosts or _is_ip_address(name):
+                return False
+            text = (
+                "This address is not on the dashboard's list of allowed names.\n"
+                "If it is yours, restart antigravity-usage with --allow-host and the name in the address bar.\n"
+            )
+            self._send_bytes(HTTPStatus.FORBIDDEN, text.encode("utf-8"), "text/plain; charset=utf-8")
+            return True
+
         def do_GET(self) -> None:  # noqa: N802
+            if self._refuse_unknown_host():
+                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
 
@@ -137,9 +184,14 @@ def create_server(
             if not origin:
                 return True
             parsed_origin = urllib.parse.urlparse(origin)
+            # The page's own address, which may be a LAN address or an --allow-host name.
+            if parsed_origin.netloc.lower() == (self.headers.get("Host") or "").lower():
+                return True
             return parsed_origin.hostname in ("127.0.0.1", "localhost", "::1", host)
 
         def do_POST(self) -> None:  # noqa: N802
+            if self._refuse_unknown_host():
+                return
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path != "/api/config":
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})

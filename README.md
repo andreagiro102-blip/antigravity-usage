@@ -28,15 +28,13 @@ The dashboard opens at `http://127.0.0.1:8765` and refreshes every 5 seconds.
 
 ## Reading the page
 
-The top of the page is three charts, one under the other:
+Three charts lead the page:
 
 - **Context in use.** The percentage of the model's context window taken by the latest session, and the size at every step. Dashed lines mark compactions. The number turns amber at 70% and red at 85%; you can change both in Settings. Pick another session from the list to see its history.
 - **Last 5 hours.** Tokens in 10-minute bars. The left edge is what drops out of the window next.
 - **Last 7 days.** The same in 3-hour bars.
 
-Below them, "Cost and tokens" covers the time range you choose: cost and tokens over time, then tables by token type, model and workspace. Recent sessions are listed last.
-
-The page also works on a phone-sized screen, where the tables keep only their main columns.
+Below them, "Cost and tokens" covers the time range you choose: cost and tokens over time, then tables by token type, model and workspace.
 
 <p align="center">
   <img src="assets/dashboard.png" alt="The full dashboard" width="900">
@@ -79,6 +77,7 @@ Tokens by Type:
 | `--range {5h,24h,7d,30d,all}` | Initial time range (default: `7d`) |
 | `--port PORT` | Local HTTP server port (default: `8765`) |
 | `--host HOST` | Bind address (default: `127.0.0.1`) |
+| `--allow-host NAME` | Also answer to this host name; repeat for more |
 | `--no-open` | Start server without opening the browser |
 | `--status` | Print a concise terminal summary and exit |
 | `--json` | Output full metrics JSON to stdout and exit |
@@ -90,14 +89,14 @@ Tokens by Type:
 ## Where the numbers come from
 
 - Token counts come from `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`, or `transcript_full.jsonl` if that is missing. Titles and workspaces come from `conversation_summaries.db`, opened read-only.
-- Context size is `input_tokens + cache_read_tokens`, plus cache writes when they are logged. Antigravity records them as separate counts on each step.
+- Context size is `input_tokens + cache_read_tokens`, plus cache writes when they are logged.
 - Repeated steps are counted once. `CHECKPOINT` steps do not name a model, so they are counted under the model the conversation was using.
 - Costs are estimates from the list prices in `pricing.py`. Use `--prices` to supply your own.
-- Your remaining quota is not in any documented local file, so it is not shown. Run `/usage` in Antigravity or open Settings, then Models.
+- Your remaining quota is not in any documented local file, so it is not shown. Run `/usage` in Antigravity.
 
 ## Privacy
 
-The server listens on `127.0.0.1` unless you change `--host`, and the program makes no outbound requests. It does not store or show prompt text. It does show session titles and workspace names; `--hide-projects` replaces them, which is useful before sharing a snapshot.
+The server listens on `127.0.0.1` unless you change `--host`, and makes no outbound requests. It never shows prompt text. It does show session titles and workspace names; use `--hide-projects` before sharing a snapshot. The server answers only to `localhost`, IP addresses and this computer's name, so a website cannot point its own domain at your machine and read the page (DNS rebinding). For a proxy or custom domain, use `--allow-host`.
 
 ## Try it with demo data
 

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.client
+import io
 import json
 import re
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -460,6 +464,66 @@ class TestScannerAndMetrics(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def _request(self, port: int, method: str, path: str, headers: dict, body: bytes | None = None) -> tuple[int, str]:
+        con = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            con.request(method, path, body=body, headers=headers)
+            resp = con.getresponse()
+            return resp.status, resp.read().decode("utf-8")
+        finally:
+            con.close()
+
+    def test_only_known_host_names_are_answered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._build_fixture(root, datetime.now(timezone.utc))
+            state = DashboardState(
+                AntigravityScanner(root), DashboardConfig(), load_custom_prices(None), config_path=root / "cfg.json"
+            )
+            srv = create_server("127.0.0.1", 0, state, allowed_hosts=["Usage.Example.com"])
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            settings = b'{"refresh_seconds": 9}'
+            try:
+                for host in ("evil.example", f"evil.example:{port}", "127.0.0.1.evil.example", "localhost.evil.example",
+                             "evil.example@127.0.0.1", "127.0.0.1/evil", "", "[::1"):
+                    with self.subTest(refused=host):
+                        for path in ("/", "/api/data", "/api/config", "/api/health"):
+                            status, text = self._request(port, "GET", path, {"Host": host})
+                            self.assertEqual(status, 403)
+                            self.assertNotIn("Test Pipeline", text)
+                        status, _ = self._request(
+                            port, "POST", "/api/config",
+                            {"Host": host, "Origin": f"http://{host}", "Content-Type": "application/json"}, settings,
+                        )
+                        self.assertEqual(status, 403)
+                self.assertEqual(state.config.refresh_seconds, 5)
+
+                for host in ("localhost", f"LOCALHOST:{port}", "127.0.0.1:9000", "[::1]:8765", "192.168.1.20:8765",
+                             socket.gethostname(), f"{socket.gethostname()}.local", "usage.example.com", "usage.example.com.:443"):
+                    with self.subTest(answered=host):
+                        status, text = self._request(port, "GET", "/api/data", {"Host": host})
+                        self.assertEqual(status, 200)
+                        self.assertIn("Test Pipeline", text)
+
+                # Settings can be saved from any address the page itself opens on, but not from another site.
+                for host in ("192.168.1.20:8765", "usage.example.com"):
+                    for origin, expected in ((f"http://{host}", 200), ("https://evil.example", 403)):
+                        with self.subTest(host=host, origin=origin):
+                            status, _ = self._request(
+                                port, "POST", "/api/config",
+                                {"Host": host, "Origin": origin, "Content-Type": "application/json"}, settings,
+                            )
+                            self.assertEqual(status, expected)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_allow_host_rejects_a_url(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            cli_main(["--allow-host", "https://usage.example.com/"])
+        self.assertIn("--allow-host expects a host name", err.getvalue())
 
     def test_hide_projects_preserves_distinct_aliases_and_range_prompts(self) -> None:
         now = datetime(2026, 12, 1, 18, 0, 0, tzinfo=timezone.utc)
