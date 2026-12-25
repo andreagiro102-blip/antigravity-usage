@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import tempfile
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from antigravity_usage.cli import main as cli_main
 from antigravity_usage.config import DashboardConfig
+from antigravity_usage.dashboard import render_dashboard_html
 from antigravity_usage.metrics import compute_dashboard_data
 from antigravity_usage.pricing import (
     calculate_cost,
@@ -324,6 +326,62 @@ class TestScannerAndMetrics(unittest.TestCase):
             self.assertEqual(data["windows"]["five_hour"]["cache_write_tokens"], 250_000)
             # Active context of step 2: 5k + 200k + 50k = 255k
             self.assertEqual(data["active_context"]["current_context"], 255_000)
+
+    def test_window_buckets_add_up_to_window_totals(self) -> None:
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        steps = [
+            # (minutes before now, tokens): the first is outside 5 hours, the last is on this very instant
+            (301, 1_000),
+            (299, 2_000),
+            (15, 4_000),
+            (0, 8_000),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_dir = root / "brain" / "conv-buckets" / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            lines = [
+                json.dumps(
+                    {
+                        "step_index": i,
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": (now - timedelta(minutes=mins)).isoformat(),
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": tokens,
+                        "cache_read_tokens": 100,
+                        "output_tokens": 10,
+                    }
+                )
+                for i, (mins, tokens) in enumerate(steps)
+            ]
+            (log_dir / "transcript.jsonl").write_text("\n".join(lines), encoding="utf-8")
+            data = compute_dashboard_data(AntigravityScanner(root).scan(), DashboardConfig(), now=now)
+
+        five, week = data["windows"]["five_hour"], data["windows"]["weekly"]
+        for win, minutes in ((five, 5 * 60), (week, 7 * 24 * 60)):
+            self.assertEqual(len(win["buckets"]) * win["bucket_minutes"], minutes)
+            for key in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"):
+                self.assertEqual(sum(b[key] for b in win["buckets"]), win[key])
+            self.assertEqual(sum(b["total_tokens"] for b in win["buckets"]), win["tokens_used"])
+
+        self.assertEqual(five["buckets"][0]["start"], "2026-12-20T07:00:00Z")
+        self.assertEqual(five["buckets"][0]["input_tokens"], 2_000)
+        self.assertEqual(five["buckets"][28]["input_tokens"], 4_000)
+        self.assertEqual(five["buckets"][29]["input_tokens"], 8_000)
+
+    def test_dashboard_page_structure(self) -> None:
+        html = render_dashboard_html()
+        ids = re.findall(r'\bid="([A-Za-z]+)"', html)
+        self.assertEqual(len(ids), len(set(ids)))
+        used = set(re.findall(r'\$\("([A-Za-z]+)"\)', html))
+        self.assertEqual(used - set(ids), set())
+        # The range buttons come after the readings they do not change.
+        order = [html.index(f'id="{i}"') for i in ("context", "fiveHour", "week", "rangeChoice", "costSide")]
+        self.assertEqual(order, sorted(order))
+        # Stretched charts squash their labels on narrow screens.
+        self.assertNotIn('preserveAspectRatio="none"', html)
+        self.assertNotRegex(html, r"https?://")
 
     def test_live_server_and_snapshot_cli(self) -> None:
         now = datetime.now(timezone.utc)

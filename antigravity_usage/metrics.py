@@ -36,6 +36,32 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _window_buckets(steps: list[TokenStep], start: datetime, bucket: timedelta, count: int) -> list[dict]:
+    """Split a rolling window into equal time buckets, oldest first."""
+    buckets = [
+        {
+            "start": _iso(start + bucket * i),
+            "input_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+        }
+        for i in range(count)
+    ]
+    for st in steps:
+        if st.timestamp < start:
+            continue
+        # A step stamped exactly "now", or slightly ahead of this clock, belongs to the last bucket.
+        b = buckets[min(count - 1, (st.timestamp - start) // bucket)]
+        b["input_tokens"] += st.input_tokens
+        b["cache_read_tokens"] += st.cache_read_tokens
+        b["cache_write_tokens"] += st.cache_write_tokens
+        b["output_tokens"] += st.output_tokens
+        b["total_tokens"] += st.input_tokens + st.cache_read_tokens + st.cache_write_tokens + st.output_tokens
+    return buckets
+
+
 def compute_dashboard_data(
     scan: ScanResult,
     config: DashboardConfig,
@@ -526,6 +552,7 @@ def compute_dashboard_data(
             }
         )
 
+    plain_steps = [st for _, st in all_steps]
     primary_conv = conversations_payload[0] if conversations_payload else None
 
     return {
@@ -570,6 +597,8 @@ def compute_dashboard_data(
                 "sessions": len(five_h_sessions),
                 "burn_tok_per_min": round(burn_tok_per_min, 1),
                 "oldest_drops_in_seconds": oldest_5h_drops_sec,
+                "bucket_minutes": 10,
+                "buckets": _window_buckets(plain_steps, five_h_cutoff, timedelta(minutes=10), 30),
             },
             "weekly": {
                 "tokens_used": weekly_tokens,
@@ -581,6 +610,8 @@ def compute_dashboard_data(
                 "sessions": len(weekly_sessions),
                 "avg_tok_per_day": round(avg_tok_per_day, 1),
                 "oldest_drops_in_seconds": oldest_weekly_drops_sec,
+                "bucket_minutes": 180,
+                "buckets": _window_buckets(plain_steps, weekly_cutoff, timedelta(hours=3), 56),
             },
         },
         "token_types": token_types,

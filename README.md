@@ -1,37 +1,22 @@
 # Antigravity Usage
 
-**Real-time local telemetry dashboard for Google Antigravity** — track your active **context window**, **exact 5-hour & 7-day rolling token activity**, **API-equivalent costs**, and **token breakdown by type and model** without sending a single byte off your machine.
+A local dashboard for Google Antigravity. It shows how full your context window is, how many tokens you used in the last 5 hours and 7 days, and what that usage would cost at API list prices.
 
 <p align="center">
-  <img src="assets/demo.gif" alt="Antigravity Usage live demo" width="840">
+  <img src="assets/demo.gif" alt="The dashboard updating while a session runs" width="840">
 </p>
 
-> Zero external Python dependencies (Python 3.10+ stdlib only) · 100% local · Reads `~/.gemini/antigravity` directly · Dark & Light themes · Live 5s auto-refresh, terminal `--status`, and offline HTML `--snapshot`.
+It needs Python 3.10 or newer and nothing else.
 
----
+## Quick start
 
-## What It Tracks
-
-| Metric | What You See |
-| --- | --- |
-| **Context Window Inspector** | Live context fill (`input + cache_read + cache_write` tokens vs model limit), headroom left, warn/critical thresholds, and a per-step **context growth & compaction timeline** with `CHECKPOINT` drop markers. |
-| **Rolling Usage Windows (5H & 7D)** | 100% exact local token volumes, Cache Read/Write/Input/Output composition, step/session counts, and burn rates (`tok/min` for 5H, `tok/day` for 7D) — no guessed quota percentages. |
-| **API-Equivalent Costs** | Total, hourly, daily, per-model, per-workspace, and per-session API list-price estimates (with per-family cache write rates: `1.25x` input on Claude, `1.0x` on Gemini), plus **Prompt Cache Savings** (what the same workload would have cost uncached). |
-| **Token Breakdown by Type** | Interactive donut & table comparing **Cache Read**, **Cache Write** (when explicitly logged), **Input (Uncached)**, and **Output** by token share, cost share, and effective `$/1M` rate. |
-| **Model Breakdown** | Stacked bar chart & table across Gemini (`Helium`, `Neon`, `Hydrogen`, `Carbon`, `Argon`, `Pro`, `Flash`), Gemini 3/2.5, and Claude models (`Opus 5.5`, `Sonnet 4.6`, etc.) with context limits and cache hit rates. |
-| **Workspaces & Sessions** | Per-project spend/volume plus a clickable **Recent Conversations** list that loads any session straight into the Context Window Inspector. |
-
----
-
-## Quick Start
-
-### Run directly without installing (via `uvx`)
+Run it with `uvx`:
 
 ```bash
 uvx --from git+https://github.com/andreagiro102-blip/antigravity-usage antigravity-usage
 ```
 
-### Or clone and run with Python 3.10+ (zero dependencies)
+Or clone it:
 
 ```bash
 git clone https://github.com/andreagiro102-blip/antigravity-usage.git
@@ -39,32 +24,37 @@ cd antigravity-usage
 python -m antigravity_usage
 ```
 
-This starts a local server at **`http://127.0.0.1:8765`** and opens the live dashboard in your default browser. Modified transcripts are re-scanned incrementally every 5 seconds using `(mtime, size)` caching.
+The dashboard opens at `http://127.0.0.1:8765` and refreshes every 5 seconds.
 
----
+## Reading the page
 
-## Dashboard Preview
+The top of the page is three charts, one under the other:
+
+- **Context in use.** The percentage of the model's context window taken by the latest session, and the size at every step. Dashed lines mark compactions. The number turns amber at 70% and red at 85%; you can change both in Settings. Pick another session from the list to see its history.
+- **Last 5 hours.** Tokens in 10-minute bars. The left edge is what drops out of the window next.
+- **Last 7 days.** The same in 3-hour bars.
+
+Below them, "Cost and tokens" covers the time range you choose: cost and tokens over time, then tables by token type, model and workspace. Recent sessions are listed last.
+
+The page also works on a phone-sized screen, where the tables keep only their main columns.
 
 <p align="center">
-  <img src="assets/dashboard.png" alt="Antigravity Usage full dashboard screenshot" width="900">
+  <img src="assets/dashboard.png" alt="The full dashboard" width="900">
 </p>
 
-*(Full 1080p presentation video available in [`assets/demo.mp4`](assets/demo.mp4). All screenshots and demos are generated from synthetic logs via `demo/make_demo_logs.py`.)*
+The pictures use made-up data. There is also a [video](assets/demo.mp4).
 
----
+## Command line
 
-## CLI Modes & Flags
-
-### 1. Live Web Dashboard (default)
 ```bash
-antigravity-usage                     # Starts on http://127.0.0.1:8765 and opens browser
-antigravity-usage --port 9090 --range 24h --no-open
+antigravity-usage --port 9090 --range 24h --no-open   # live dashboard
+antigravity-usage --status                            # summary in the terminal
+antigravity-usage --snapshot usage-report.html        # one HTML file with every time range, works offline
+antigravity-usage --json --range 30d > usage.json     # all the numbers
 ```
 
-### 2. Instant Terminal Summary (`--status`)
-```bash
-antigravity-usage --status
-```
+`--status` prints:
+
 ```text
 Antigravity Usage v0.1.0  |  Range: 7D
 ========================================================================
@@ -84,19 +74,6 @@ Tokens by Type:
   Output                 1.00M (  2.4%)   $   13.93 ( 43.7%)
 ```
 
-### 3. Self-Contained Offline HTML Snapshot (`--snapshot`)
-Precomputes all 5 time windows (`5H`, `24H`, `7D`, `30D`, `ALL`) into a single portable HTML file with zero external network requests:
-```bash
-antigravity-usage --snapshot usage-report.html
-```
-
-### 4. JSON Export (`--json`)
-```bash
-antigravity-usage --json --range 30d > usage.json
-```
-
-### All Options
-
 | Flag | Description |
 | --- | --- |
 | `--range {5h,24h,7d,30d,all}` | Initial time range (default: `7d`) |
@@ -110,36 +87,30 @@ antigravity-usage --json --range 30d > usage.json
 | `--hide-projects` | Anonymize workspace names and session titles |
 | `--antigravity-dir PATH` | Override Antigravity data dir (default: `~/.gemini/antigravity`) |
 
----
+## Where the numbers come from
 
-## How It Works
+- Token counts come from `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`, or `transcript_full.jsonl` if that is missing. Titles and workspaces come from `conversation_summaries.db`, opened read-only.
+- Context size is `input_tokens + cache_read_tokens`, plus cache writes when they are logged. Antigravity records them as separate counts on each step.
+- Repeated steps are counted once. `CHECKPOINT` steps do not name a model, so they are counted under the model the conversation was using.
+- Costs are estimates from the list prices in `pricing.py`. Use `--prices` to supply your own.
+- Your remaining quota is not in any documented local file, so it is not shown. Run `/usage` in Antigravity or open Settings, then Models.
 
-1. **Reads local Antigravity logs** in `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` (falling back to `transcript_full.jsonl`) and enriches workspace/title/live status from `conversation_summaries.db` in **read-only SQLite mode**.
-2. **Exact context window tracking**: Antigravity records uncached `input_tokens` and `cache_read_tokens` as disjoint counts on every `PLANNER_RESPONSE` and `CHECKPOINT` step, so `input_tokens + cache_read_tokens` gives the exact active prompt context size at each turn — including compaction drops when `/compact` or automatic checkpointing runs.
-3. **Deduplication & checkpoint attribution**: Repeated `(conversation_id, step_index)` entries are deduplicated, and `CHECKPOINT` compaction steps (which omit `model`) are attributed to the conversation's active model.
-4. **100% exact local rolling windows (no guessed quota %)**: Antigravity's server-side quota percentages are not written to any documented local file. Rather than displaying inaccurate estimates, this dashboard reports exact **5-hour** and **7-day** local token volumes, Cache/Input/Output splits, step/session counts, and burn rates (`tok/min` and `tok/day`). For official server-side quota percentages and reset timers, check `/usage` or **Settings → Models** in Antigravity.
+## Privacy
 
----
+The server listens on `127.0.0.1` unless you change `--host`, and the program makes no outbound requests. It does not store or show prompt text. It does show session titles and workspace names; `--hide-projects` replaces them, which is useful before sharing a snapshot.
 
-## Try With Synthetic Demo Data
-
-Want to test the dashboard without touching your own logs?
+## Try it with demo data
 
 ```bash
 python demo/make_demo_logs.py ./demo-data
 python -m antigravity_usage --antigravity-dir ./demo-data
 ```
 
-## Run Tests
+## Tests
 
 ```bash
 python -m unittest discover -s tests -t . -v
 ```
-
-## Privacy
-
-- **100% local**: binds to `127.0.0.1` by default, makes zero outbound requests, and never loads external fonts or CDNs.
-- **No prompt text stored or displayed**: only numeric token counts, timestamps, model IDs, and workspace folder names (anonymizable with `--hide-projects`).
 
 ## License
 
